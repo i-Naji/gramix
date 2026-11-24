@@ -8,6 +8,7 @@ final _family = switch (defaultTargetPlatform) {
   TargetPlatform.iOS || TargetPlatform.macOS => 'CupertinoSystemDisplay',
   _ => 'Roboto',
 };
+const _persian = ['Vazirmatn Arabic'];
 final _android = defaultTargetPlatform == TargetPlatform.android;
 
 SystemUiOverlayStyle statusBar(Brightness brightness) => SystemUiOverlayStyle(
@@ -47,6 +48,7 @@ ThemeData gramixTheme([Brightness brightness = Brightness.dark]) {
     brightness: brightness,
     typography: _letters,
     fontFamily: _family,
+    fontFamilyFallback: _persian,
     colorScheme: scheme,
     extensions: [look],
     scaffoldBackgroundColor: look.paper,
