@@ -1,0 +1,4 @@
+#include "Generated.xcconfig"
+
+// Xcode 27 lipo accepts one verification slice in the prepare action.
+ARCHS[sdk=iphonesimulator*] = arm64
