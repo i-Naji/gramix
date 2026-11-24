@@ -90,6 +90,12 @@ class Look extends ThemeExtension<Look> {
 
   final Color tint, onTint;
 
+  /// For text on [light] glass, which can lie over a dark cover.
+  static final lightGlass = light.copyWith(
+    accent: const Color(0xff003778),
+    muted: const Color(0xff28394f),
+  );
+
   @override
   Look copyWith({Color? accent, Color? muted}) => Look(
     accent: accent ?? this.accent,
@@ -139,4 +145,8 @@ class Look extends ThemeExtension<Look> {
       onTint: mix(onTint, other.onTint),
     );
   }
+}
+
+extension LookOf on BuildContext {
+  Look get look => Theme.of(this).extension<Look>() ?? Look.dark;
 }

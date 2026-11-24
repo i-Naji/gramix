@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gramix/ui/core/look.dart';
 
 /// The system font, and ours for Persian and Arabic.
@@ -9,6 +10,13 @@ final _family = switch (defaultTargetPlatform) {
 };
 final _android = defaultTargetPlatform == TargetPlatform.android;
 
+SystemUiOverlayStyle statusBar(Brightness brightness) => SystemUiOverlayStyle(
+  statusBarColor: Colors.transparent,
+  statusBarBrightness: brightness,
+  statusBarIconBrightness: brightness == Brightness.dark
+      ? Brightness.light
+      : Brightness.dark,
+);
 final _apart = _android ? .4 : 0.0;
 final _letters = Typography.material2021(
   platform: defaultTargetPlatform,
@@ -45,6 +53,8 @@ ThemeData gramixTheme([Brightness brightness = Brightness.dark]) {
     iconButtonTheme: IconButtonThemeData(),
     dividerTheme: DividerThemeData(color: look.line, thickness: 1, space: 1),
     appBarTheme: AppBarTheme(
+      // The bar can be transparent, so set this by hand.
+      systemOverlayStyle: statusBar(brightness),
       backgroundColor: look.paper,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,

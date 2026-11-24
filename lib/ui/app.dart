@@ -8,7 +8,8 @@ class Gramix extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) => MaterialApp(
     title: 'Gramix',
     debugShowCheckedModeBanner: false,
-    theme: gramixTheme(),
+    theme: gramixTheme(Brightness.light),
+    darkTheme: gramixTheme(),
     home: const Scaffold(body: Center(child: Text('Gramix'))),
   );
 }
