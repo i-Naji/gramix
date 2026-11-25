@@ -102,6 +102,22 @@ class RangeServer {
     await entry.source.cancel();
   }
 
+  /// iOS can take the port away while the app is suspended.
+  Future<bool> get alive async {
+    if (_closed) return false;
+    try {
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        _http.port,
+        timeout: const Duration(seconds: 1),
+      );
+      socket.destroy();
+      return true;
+    } on SocketException {
+      return false;
+    }
+  }
+
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
