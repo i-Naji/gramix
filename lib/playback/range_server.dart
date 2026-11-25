@@ -95,6 +95,13 @@ class RangeServer {
     );
   }
 
+  Future<void> remove(Uri uri) async {
+    final entry = _songs.remove(uri.path);
+    if (entry == null) return;
+    entry.removed = true;
+    await entry.source.cancel();
+  }
+
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
