@@ -3,6 +3,44 @@ import 'dart:typed_data';
 
 import 'package:gramix/data/telegram/request.dart';
 
+/// Saved by its index, so only add at the end.
+enum ChatKind { unknown, saved, channel, group, person }
+
+class Chat {
+  const Chat(this.id, this.title, {this.kind = ChatKind.unknown, this.photo});
+  final int id;
+  final String title;
+  final ChatKind kind;
+
+  /// A tiny blurry JPEG.
+  final Uint8List? photo;
+}
+
+/// Null for a secret chat. [me] is our own id, for Saved Messages.
+Chat? chatFrom(Json chat, {required int me}) {
+  final id = chat['id'] as int;
+  final kind = switch (chat['type']) {
+    {'@type': 'chatTypeSecret'} => null,
+    {'@type': 'chatTypeSupergroup', 'is_channel': true} => ChatKind.channel,
+    {'@type': 'chatTypeSupergroup' || 'chatTypeBasicGroup'} => ChatKind.group,
+    _ => id == me ? ChatKind.saved : ChatKind.person,
+  };
+  if (kind == null) return null;
+  return Chat(
+    id,
+    kind == ChatKind.saved ? 'Saved Messages' : chat['title'] as String,
+    kind: kind,
+    photo: _picture(chat['photo']?['minithumbnail']?['data']),
+  );
+}
+
+Chat personFrom(Json user) => Chat(
+  user['id'] as int,
+  '${user['first_name'] ?? ''} ${user['last_name'] ?? ''}'.trim(),
+  kind: ChatKind.person,
+  photo: _picture(user['profile_photo']?['minithumbnail']?['data']),
+);
+
 class Song {
   const Song({
     this.chatId = 0,
