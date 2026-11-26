@@ -125,6 +125,25 @@ class Song {
     'remote': remoteId,
     'cover': tinyCover == null ? null : base64Encode(tinyCover!),
   };
+
+  Song withFile(int fileId, {bool? canSave}) => Song(
+    chatId: chatId,
+    messageId: messageId,
+    fileId: fileId,
+    coverFileId: coverFrom == null ? null : coverFileId,
+    coverFrom: coverFrom,
+    size: size,
+    duration: duration,
+    date: date,
+    title: title,
+    artist: artist,
+    mime: mime,
+    uniqueId: uniqueId,
+    remoteId: remoteId,
+    tinyCover: tinyCover,
+    fame: fame,
+    canSave: canSave ?? this.canSave,
+  );
 }
 
 /// Views and reactions of a post, with the most used emoji.
