@@ -1,0 +1,51 @@
+import 'dart:async';
+
+import 'package:gramix/data/telegram/request.dart';
+import 'package:gramix/data/telegram/song.dart';
+
+export 'request.dart';
+export 'song.dart';
+
+typedef AudioPage = ({List<Song> songs, String next});
+
+Future<AudioPage> audioPage(
+  Invoke call, {
+  String offset = '',
+  int minDate = 0,
+}) async {
+  final page = await call({
+    '@type': 'searchMessages',
+    'chat_list': null,
+    'query': '',
+    'offset': offset,
+    'limit': 100,
+    'filter': {'@type': 'searchMessagesFilterAudio'},
+    'chat_type_filter': null,
+    'min_date': minDate,
+    'max_date': 0,
+  });
+  return (
+    songs: songsFrom((page['messages'] as List).cast<Json>(), copies: true),
+    next: page['next_offset'] as String? ?? '',
+  );
+}
+
+/// The songs of a chat before the post [from], or after it with [newer].
+Future<ChatAudioPage> chatAudioPage(
+  Invoke call,
+  int chatId, {
+  int from = 0,
+  bool newer = false,
+  String query = '',
+}) async {
+  final page = await call({
+    '@type': 'searchChatMessages',
+    'chat_id': chatId,
+    'query': query,
+    'from_message_id': from,
+    'offset': newer ? -99 : 0,
+    'limit': 100,
+    'filter': {'@type': 'searchMessagesFilterAudio'},
+  });
+  return songPage(page, newerThan: newer ? from : null);
+}

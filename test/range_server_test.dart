@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/playback/range_server.dart';
+import 'package:gramix/data/telegram/telegram.dart';
 
 class Fixture implements SongBytes {
   final bytes = Uint8List.fromList(
@@ -33,6 +34,7 @@ class Fixture implements SongBytes {
   }) async {
     reads.add((start: start, end: end));
     leads.add(newest!);
+    if (fail) throw const Problem('Fixture failure');
     if (blocked != null && start == 0) {
       if (!started.isCompleted) started.complete();
       await blocked!.future;
@@ -298,6 +300,16 @@ void main() {
     await Future.wait(stuck);
   });
 
+  test('reports a failing song once', () async {
+    final errors = <Object>[];
+    final bad = Fixture()..fail = true;
+    final uri = server.add(bad, onError: errors.add);
+    for (var i = 0; i < 2; i++) {
+      await (await get(uri: uri)).drain<void>();
+    }
+    expect(errors, [isA<Problem>()]);
+  });
+
   test('a player hanging up is not an error', () async {
     final errors = <Object>[];
     final slow = Fixture()..blocked = Completer<void>();
@@ -311,6 +323,20 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     slow.blocked!.complete();
     await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(errors, isEmpty);
+  });
+
+  test('removing a song while it is read is not an error', () async {
+    final errors = <Object>[];
+    final slow = Fixture()..blocked = Completer<void>();
+    final uri = server.add(slow, onError: errors.add);
+    final pending = get(
+      uri: uri,
+    ).then(body).then<void>((_) {}, onError: (Object _) {});
+    await slow.started.future;
+    await server.remove(uri);
+    slow.blocked!.completeError(const Problem('cancelled'));
+    await pending;
     expect(errors, isEmpty);
   });
 }

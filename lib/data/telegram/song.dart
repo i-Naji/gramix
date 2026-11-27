@@ -210,6 +210,35 @@ List<Song> songsFrom(List<Json> messages, {bool copies = false}) {
   return results;
 }
 
+/// [next] is where the next page starts, or 0 at the end.
+typedef ChatAudioPage = ({List<Song> songs, int next, int? total});
+
+/// The songs of a search page. With [newerThan] the nearest comes first.
+ChatAudioPage songPage(Json page, {int? newerThan}) {
+  final messages = (page['messages'] as List).cast<Json>();
+  final songs = songsFrom(messages, copies: true);
+  final total = switch (page['total_count']) {
+    final int n when n >= 0 => n,
+    _ => null,
+  };
+  if (newerThan == null) {
+    return (
+      songs: songs,
+      next: page['next_from_message_id'] as int? ?? 0,
+      total: total,
+    );
+  }
+  final newest = messages.firstOrNull?['id'] as int? ?? 0;
+  return (
+    songs: [
+      for (final song in songs.reversed)
+        if (song.messageId > newerThan) song,
+    ],
+    next: newest > newerThan ? newest : 0,
+    total: total,
+  );
+}
+
 /// Null when the file is empty. Without a [post] it belongs to [chatId].
 Song? songOf(Json audio, {Json post = const {}, int chatId = 0, Invoke? from}) {
   final file = audio['audio'];
