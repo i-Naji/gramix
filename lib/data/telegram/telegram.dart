@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
@@ -6,7 +8,49 @@ import 'package:gramix/data/telegram/song.dart';
 export 'request.dart';
 export 'song.dart';
 
+String newKey() {
+  final random = Random.secure();
+  return base64Encode(List.generate(32, (_) => random.nextInt(256)));
+}
+
 typedef AudioPage = ({List<Song> songs, String next});
+
+/// Declines Telegram's check for official apps, or requests would hang.
+Json? declineCheck(Json event) => switch (event['@type']) {
+  'updateApplicationVerificationRequired' ||
+  'updateApplicationRecaptchaVerificationRequired' => {
+    '@type': 'setApplicationVerificationToken',
+    'verification_id': event['verification_id'],
+    'token': '',
+  },
+  _ => null,
+};
+
+Json loginRequest(String state, String value) => switch (state) {
+  'authorizationStateWaitPhoneNumber' => {
+    '@type': 'setAuthenticationPhoneNumber',
+    'phone_number': value.trim(),
+  },
+  'authorizationStateWaitCode' => {
+    '@type': 'checkAuthenticationCode',
+    'code': value.trim(),
+  },
+  'authorizationStateWaitPassword' => {
+    '@type': 'checkAuthenticationPassword',
+    'password': value,
+  },
+  'authorizationStateWaitEmailAddress' => {
+    '@type': 'setAuthenticationEmailAddress',
+    'email_address': value.trim(),
+  },
+  'authorizationStateWaitEmailCode' => {
+    '@type': 'checkAuthenticationEmailCode',
+    'code': {'@type': 'emailAddressAuthenticationCode', 'code': value.trim()},
+  },
+  _ => throw const Problem(
+    'This account requires another authentication step.',
+  ),
+};
 
 Future<AudioPage> audioPage(
   Invoke call, {
