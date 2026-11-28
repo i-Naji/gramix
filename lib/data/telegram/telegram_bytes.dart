@@ -1,0 +1,276 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:gramix/data/telegram/request.dart';
+import 'package:gramix/data/telegram/song.dart';
+import 'package:gramix/playback/remote_bytes.dart';
+
+/// The connection stopped delivering.
+class Stalled extends Problem {
+  const Stalled()
+    : super('The connection stalled. Check the proxy and try again.');
+}
+
+/// Streams one song from Telegram.
+class TelegramBytes implements RemoteBytes {
+  TelegramBytes(
+    this.call,
+    this.song,
+    this.updates, {
+    this._priority = 32,
+    this.stall = const Duration(seconds: 30),
+    this.patience = const Duration(seconds: 1),
+  });
+
+  final Invoke call;
+  final Song song;
+
+  final Stream<Json> updates;
+
+  final Duration stall;
+
+  /// How long a reader waits before it moves the download again.
+  final Duration patience;
+
+  static const _enough = 16 * 1024;
+  static const _near = 512 * 1024;
+  static const _tick = Duration(milliseconds: 250);
+  static const _maxDeaths = 5;
+
+  /// The last reader of each file. Closing one copy keeps the other going.
+  static final _owners = <int, TelegramBytes>{};
+
+  @override
+  int get length => song.size;
+  @override
+  String get mime => song.mime;
+
+  @override
+  ValueListenable<double> get loaded => _loaded;
+  final _loaded = ValueNotifier(0.0);
+
+  StreamSubscription<Json>? _subscription;
+  Completer<void> _change = Completer();
+  bool _cancelled = false;
+  int _priority;
+
+  int? _window;
+  int _limit = 0;
+  final _sinceAsk = Stopwatch()..start();
+
+  String _path = '';
+  int _offset = 0, _prefix = 0, _size = 0;
+  bool _active = false, _complete = false;
+
+  /// Time without a new byte, shared by all readers of the song.
+  final _silence = Stopwatch()..start();
+  int _waiting = 0;
+
+  /// Downloads in a row that ended without a new byte.
+  int _deaths = 0;
+
+  @override
+  bool get stalled => _stalled;
+  bool _stalled = false;
+
+  @override
+  set priority(int value) {
+    if (value == _priority) return;
+    _priority = value;
+    final at = _window;
+    if (at == null || !_active || _cancelled) return;
+    unawaited(_ask(at, _limit).then((_) {}, onError: (Object _) {}));
+  }
+
+  @override
+  Future<String?> completePath() async {
+    await _refresh();
+    if (!_complete || _path.isEmpty) return null;
+    final file = File(_path);
+    return await file.exists() && await file.length() == length ? _path : null;
+  }
+
+  @override
+  Future<void> prefetch({int bytes = 1024 * 1024}) async {
+    _listen();
+    if (_window == null) await _ask(0, min(bytes, length));
+  }
+
+  @override
+  Future<Uint8List> read(
+    int start,
+    int end,
+    bool Function() current, {
+    bool Function()? newest,
+  }) async {
+    if (_waiting++ == 0) _silence.reset();
+    try {
+      return await _wait(start, end, current, newest ?? () => true);
+    } on TimeoutException {
+      _stalled = true;
+      throw const Stalled();
+    } finally {
+      _waiting--;
+    }
+  }
+
+  Future<Uint8List> _wait(
+    int start,
+    int end,
+    bool Function() current,
+    bool Function() newest,
+  ) async {
+    void guard() {
+      if (_cancelled || !current()) throw const Problem('Seek superseded');
+    }
+
+    guard();
+    _listen();
+    if (_window == null || _limit != 0) await _ask(start, 0);
+    final need = min(_enough, end - start);
+    var first = true;
+    while (true) {
+      guard();
+      // Taken before the check, so an update in between still wakes us.
+      final change = _change.future;
+      final ready = await _ready(start);
+      guard();
+      if (ready >= need) return _load(start, min(end, start + ready));
+      if (_silence.elapsed >= stall) {
+        _stalled = true;
+        throw const Stalled();
+      }
+      if (newest()) {
+        await _steer(start, first: first);
+        first = false;
+      }
+      try {
+        await change.timeout(_tick);
+      } on TimeoutException {
+        guard();
+        await _refresh();
+      }
+    }
+  }
+
+  /// Moves or restarts the download when it is not heading for [start].
+  Future<void> _steer(int start, {required bool first}) async {
+    final at = _window;
+    final rested = _sinceAsk.elapsed >= patience;
+    if (at == null) return _ask(start, 0);
+    final reached = _offset == at ? at + _prefix : at;
+    if (start < at || start > reached + _near) {
+      // A new reader is usually a seek, so it goes first.
+      if (first || rested) await _ask(start, 0);
+    } else if (!_active && rested) {
+      if (++_deaths > _maxDeaths) {
+        throw const Problem('Telegram could not send this song.');
+      }
+      await _ask(start, 0);
+    }
+  }
+
+  Future<void> _ask(int offset, int limit) async {
+    _owners[song.fileId] = this;
+    _window = offset;
+    _limit = limit;
+    _sinceAsk.reset();
+    try {
+      _absorb(
+        await call({
+          '@type': 'downloadFile',
+          'file_id': song.fileId,
+          'priority': _priority,
+          'offset': offset,
+          'limit': limit,
+          'synchronous': false,
+        }),
+      );
+    } catch (_) {
+      _window = null;
+      rethrow;
+    }
+  }
+
+  /// How many bytes are on disk from [start] on, without a gap.
+  Future<int> _ready(int start) async {
+    if (_complete) return length - start;
+    final end = _offset + _prefix;
+    if (start >= _offset && start <= end) return end - start;
+    final reply = await call({
+      '@type': 'getFileDownloadedPrefixSize',
+      'file_id': song.fileId,
+      'offset': start,
+    });
+    return reply['size'] as int;
+  }
+
+  Future<Uint8List> _load(int start, int end) async {
+    // TDLib renames the file when the download ends, so try twice.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0 || _path.isEmpty) await _refresh();
+      try {
+        final file = await File(_path).open();
+        try {
+          await file.setPosition(start);
+          final data = await file.read(end - start);
+          if (data.isNotEmpty) return data;
+        } finally {
+          await file.close();
+        }
+      } on FileSystemException {
+        continue;
+      }
+    }
+    throw const Problem('This song is missing from the cache. Try again.');
+  }
+
+  void _listen() => _subscription ??= updates.listen(_absorb);
+
+  Future<void> _refresh() async =>
+      _absorb(await call({'@type': 'getFile', 'file_id': song.fileId}));
+
+  void _absorb(Json file) {
+    final local = file['local'] as Json?;
+    if (local == null || _cancelled) return;
+    _path = local['path'] as String? ?? '';
+    _active = local['is_downloading_active'] == true;
+    _complete = local['is_downloading_completed'] == true;
+    _offset = local['download_offset'] as int? ?? 0;
+    _prefix = local['downloaded_prefix_size'] as int? ?? 0;
+    final size = local['downloaded_size'] as int? ?? 0;
+    if (size > _size) {
+      _silence.reset();
+      _stalled = false;
+      _deaths = 0;
+    }
+    _size = size;
+    _loaded.value = _complete ? 1 : min(1, (_offset + _prefix) / length);
+    _wake();
+  }
+
+  void _wake() {
+    final old = _change;
+    _change = Completer();
+    old.complete();
+  }
+
+  @override
+  Future<void> cancel() async {
+    if (_cancelled) return;
+    _cancelled = true;
+    _wake();
+    await _subscription?.cancel();
+    if (_owners[song.fileId] != this) return;
+    _owners.remove(song.fileId);
+    try {
+      await call({
+        '@type': 'cancelDownloadFile',
+        'file_id': song.fileId,
+        'only_if_pending': false,
+      }).timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+}
