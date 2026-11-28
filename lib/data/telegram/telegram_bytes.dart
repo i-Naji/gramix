@@ -42,6 +42,13 @@ class TelegramBytes implements RemoteBytes {
   /// The last reader of each file. Closing one copy keeps the other going.
   static final _owners = <int, TelegramBytes>{};
 
+  /// Whether a player needs this file right now.
+  static bool uses(int fileId) {
+    final owner = _owners[fileId];
+    return owner != null &&
+        (owner._waiting > 0 || (owner._limit == 0 && owner._mine));
+  }
+
   @override
   int get length => song.size;
   @override
@@ -63,6 +70,9 @@ class TelegramBytes implements RemoteBytes {
   String _path = '';
   int _offset = 0, _prefix = 0, _size = 0;
   bool _active = false, _complete = false;
+
+  /// False when the download was started to save the song.
+  bool _mine = false;
 
   /// Time without a new byte, shared by all readers of the song.
   final _silence = Stopwatch()..start();
@@ -174,6 +184,7 @@ class TelegramBytes implements RemoteBytes {
 
   Future<void> _ask(int offset, int limit) async {
     _owners[song.fileId] = this;
+    _mine = true;
     _window = offset;
     _limit = limit;
     _sinceAsk.reset();
@@ -190,6 +201,7 @@ class TelegramBytes implements RemoteBytes {
       );
     } catch (_) {
       _window = null;
+      _mine = false;
       rethrow;
     }
   }
@@ -237,6 +249,7 @@ class TelegramBytes implements RemoteBytes {
     if (local == null || _cancelled) return;
     _path = local['path'] as String? ?? '';
     _active = local['is_downloading_active'] == true;
+    if (!_active) _mine = false;
     _complete = local['is_downloading_completed'] == true;
     _offset = local['download_offset'] as int? ?? 0;
     _prefix = local['downloaded_prefix_size'] as int? ?? 0;
