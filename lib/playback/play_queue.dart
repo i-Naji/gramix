@@ -1,3 +1,7 @@
+import 'dart:math';
+
+enum Repeat { off, all, one }
+
 /// A place in the queue. The same song can be in several entries.
 class QueueEntry<T> {
   const QueueEntry(
@@ -14,6 +18,10 @@ class QueueEntry<T> {
 
   /// Added by hand, so it isn't part of the list that plays.
   final bool byHand;
+
+  QueueEntry<T> _as({required bool added}) => added == this.added
+      ? this
+      : QueueEntry(id, item, added: added, byHand: byHand);
 }
 
 /// What plays and in which order. Every edit returns a new queue.
@@ -23,6 +31,7 @@ class PlayQueue<T> {
       _original = const [],
       index = 0,
       shuffled = false,
+      repeat = Repeat.off,
       _nextId = 0;
 
   PlayQueue._(
@@ -30,9 +39,44 @@ class PlayQueue<T> {
     List<int> original, {
     required this.index,
     required this.shuffled,
+    required this.repeat,
     required this._nextId,
   }) : entries = List.unmodifiable(entries),
        _original = List.unmodifiable(original);
+
+  /// [added], [byHand] and [order] are places in [items].
+  factory PlayQueue.of(
+    List<T> items, {
+    int start = 0,
+    bool shuffle = false,
+    Set<int> added = const {},
+    Set<int> byHand = const {},
+    List<int>? order,
+    Random? random,
+  }) {
+    if (items.isEmpty) return PlayQueue.empty();
+    final mixed =
+        order != null &&
+        order.length == items.length &&
+        order.toSet().containsAll([for (var i = 0; i < items.length; i++) i]);
+    final queue = PlayQueue<T>._(
+      [
+        for (final (i, item) in items.indexed)
+          QueueEntry(
+            i,
+            item,
+            added: added.contains(i),
+            byHand: added.contains(i) || byHand.contains(i),
+          ),
+      ],
+      mixed ? order : [for (var i = 0; i < items.length; i++) i],
+      index: start.clamp(0, items.length - 1),
+      shuffled: mixed,
+      repeat: Repeat.off,
+      nextId: items.length,
+    );
+    return shuffle ? queue.withShuffle(true, random: random) : queue;
+  }
 
   /// In play order.
   final List<QueueEntry<T>> entries;
@@ -42,6 +86,7 @@ class PlayQueue<T> {
 
   final int index;
   final bool shuffled;
+  final Repeat repeat;
   final int _nextId;
 
   QueueEntry<T>? get current => entries.isEmpty ? null : entries[index];
@@ -54,7 +99,8 @@ class PlayQueue<T> {
   QueueEntry<T>? get upNext => advance()?.current;
 
   /// The queue after the current song ends. Null means stop.
-  PlayQueue<T>? advance() => skipNext();
+  PlayQueue<T>? advance() =>
+      repeat == Repeat.one && entries.isNotEmpty ? this : skipNext();
 
   PlayQueue<T>? skipNext() => _step(1);
 
@@ -62,7 +108,8 @@ class PlayQueue<T> {
     if (entries.isEmpty) return null;
     final to = index + by;
     if (to >= 0 && to < entries.length) return jumpTo(entries[to].id);
-    return null;
+    if (repeat != Repeat.all) return null;
+    return jumpTo(entries[to % entries.length].id);
   }
 
   /// Songs added by hand come along, unless you jump to one of them.
@@ -94,6 +141,31 @@ class PlayQueue<T> {
     );
   }
 
+  PlayQueue<T> withRepeat(Repeat value) => _copy(repeat: value);
+
+  PlayQueue<T> withShuffle(bool on, {Random? random}) {
+    final now = current;
+    if (now == null || on == shuffled) return _copy(shuffled: on);
+    if (on) {
+      final next = {for (final e in waiting) e.id};
+      final rest = [
+        for (final e in entries)
+          if (e.id != now.id && !next.contains(e.id)) e._as(added: false),
+      ]..shuffle(random);
+      return _copy(
+        entries: [now, ...waiting, ...rest],
+        index: 0,
+        shuffled: true,
+      );
+    }
+    final byId = {for (final e in entries) e.id: e};
+    return _copy(
+      entries: [for (final id in _original) byId[id]!],
+      index: _original.indexOf(now.id),
+      shuffled: false,
+    )._followedBy(waiting);
+  }
+
   int _find(int id) => entries.indexWhere((e) => e.id == id);
 
   PlayQueue<T> _copy({
@@ -101,12 +173,14 @@ class PlayQueue<T> {
     List<int>? original,
     int? index,
     bool? shuffled,
+    Repeat? repeat,
     int? nextId,
   }) => PlayQueue._(
     entries ?? this.entries,
     original ?? _original,
     index: index ?? this.index,
     shuffled: shuffled ?? this.shuffled,
+    repeat: repeat ?? this.repeat,
     nextId: nextId ?? _nextId,
   );
 }
