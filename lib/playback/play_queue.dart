@@ -84,6 +84,13 @@ class PlayQueue<T> {
   /// Ids in the order they had before shuffling.
   final List<int> _original;
 
+  /// The same as places in [entries]. Null while nothing is shuffled.
+  List<int>? get order {
+    if (!shuffled) return null;
+    final places = {for (final (i, e) in entries.indexed) e.id: i};
+    return [for (final id in _original) places[id]!];
+  }
+
   final int index;
   final bool shuffled;
   final Repeat repeat;
@@ -103,6 +110,7 @@ class PlayQueue<T> {
       repeat == Repeat.one && entries.isNotEmpty ? this : skipNext();
 
   PlayQueue<T>? skipNext() => _step(1);
+  PlayQueue<T>? skipPrevious() => _step(-1);
 
   PlayQueue<T>? _step(int by) {
     if (entries.isEmpty) return null;
@@ -138,6 +146,121 @@ class PlayQueue<T> {
       entries: list..insertAll(at + 1, next),
       original: order..insertAll(order.indexOf(now) + 1, ids),
       index: at,
+    );
+  }
+
+  PlayQueue<T> playNext(T item) => _add(item, after: 0);
+
+  PlayQueue<T> addLast(T item) => _add(item, after: waiting.length);
+
+  PlayQueue<T> _add(T item, {required int after}) {
+    final entry = QueueEntry(_nextId, item, added: true, byHand: true);
+    if (entries.isEmpty) {
+      return _copy(entries: [entry], original: [entry.id], nextId: _nextId + 1);
+    }
+    final at = index + after;
+    return _copy(
+      entries: [...entries]..insert(at + 1, entry),
+      original: [..._original]
+        ..insert(_original.indexOf(entries[at].id) + 1, entry.id),
+      nextId: _nextId + 1,
+    );
+  }
+
+  /// Takes the songs that wait in [old] along to this list.
+  PlayQueue<T> withWaitingOf(PlayQueue<T> old) =>
+      old.waiting.fold(this, (queue, e) => queue.addLast(e.item));
+
+  PlayQueue<T> addAll(List<T> items) => _copy(
+    entries: [
+      ...entries,
+      for (final (i, item) in items.indexed) QueueEntry(_nextId + i, item),
+    ],
+    original: [
+      ..._original,
+      for (var i = 0; i < items.length; i++) _nextId + i,
+    ],
+    nextId: _nextId + items.length,
+  );
+
+  PlayQueue<T> trim(int keep) {
+    final cut = index - keep;
+    if (cut <= 0) return this;
+    final gone = {for (final e in entries.take(cut)) e.id};
+    return _copy(
+      entries: entries.sublist(cut),
+      original: [
+        for (final id in _original)
+          if (!gone.contains(id)) id,
+      ],
+      index: keep,
+    );
+  }
+
+  /// Puts [items] after the current song and what was added by hand.
+  PlayQueue<T> goOnWith(List<T> items) {
+    final left = [...entries.take(index + 1), ...waiting];
+    return _copy(
+      entries: left,
+      original: [for (final e in left) e.id],
+      shuffled: false,
+    ).addAll(items);
+  }
+
+  PlayQueue<T> reversed() => entries.isEmpty
+      ? this
+      : _copy(
+          entries: [...entries.reversed],
+          original: shuffled
+              ? [..._original.reversed]
+              : [for (final e in entries.reversed) e.id],
+          index: entries.length - 1 - index,
+        )._followedBy(waiting);
+
+  PlayQueue<T> remove(int id) {
+    final at = _find(id);
+    if (at < 0) return this;
+    final left = [...entries]..removeAt(at);
+    final around = repeat == Repeat.all && at == index && at == left.length;
+    return _copy(
+      entries: left,
+      original: [..._original]..remove(id),
+      index: around
+          ? 0
+          : max(0, min(at < index ? index - 1 : index, left.length - 1)),
+    );
+  }
+
+  PlayQueue<T> clearNext() => _only([...entries.take(index + 1), ...waiting]);
+
+  PlayQueue<T> clearWaiting() => _only([
+    ...entries.take(index + 1),
+    ...entries.skip(index + 1 + waiting.length),
+  ]);
+
+  PlayQueue<T> _only(List<QueueEntry<T>> left) {
+    final ids = {for (final e in left) e.id};
+    return _copy(
+      entries: left,
+      original: [
+        for (final id in _original)
+          if (ids.contains(id)) id,
+      ],
+    );
+  }
+
+  /// [added] says on which side of the list it was dropped.
+  PlayQueue<T> move(int from, int to, {bool? added}) {
+    final last = entries.length - 1;
+    if (from < 0 || to < 0 || from > last || to > last) return this;
+    final playing = current!.id;
+    final list = [...entries];
+    final moved = list.removeAt(from);
+    list.insert(to, moved._as(added: added ?? moved.added));
+    return _copy(
+      entries: list,
+      original: shuffled ? null : [for (final e in list) e.id],
+      index: list.indexWhere((e) => e.id == playing),
     );
   }
 
