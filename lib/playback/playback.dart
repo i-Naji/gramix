@@ -80,6 +80,20 @@ class Playback extends BaseAudioHandler {
   final _loading = ValueNotifier(false);
   final _error = ValueNotifier<String?>(null);
 
+  /// The current position, a few times per second while it plays.
+  Stream<Duration> get positions => _positions.stream;
+  final _positions = StreamController<Duration>.broadcast();
+  Duration get position => _scrub ?? _position;
+
+  Duration get place => _position;
+
+  /// Shown instead of the position while the user drags.
+  Duration? _scrub;
+  void scrub(Duration? to) {
+    _scrub = to;
+    _positions.add(position);
+  }
+
   List<_Part> _parts = [];
   int _at = 0;
 
@@ -101,6 +115,7 @@ class Playback extends BaseAudioHandler {
     player.currentIndexStream.listen(_onIndex);
     player.playbackEventStream.listen(_onEvent);
     player.playingStream.skip(1).listen((now) => _wantPlay = now);
+    player.positionStream.listen((_) => _positions.add(position));
     return player;
   }
 
@@ -150,6 +165,37 @@ class Playback extends BaseAudioHandler {
   Future<void> pause() async {
     _wantPlay = false;
     await _player?.pause();
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    if (mediaItem.value == null) return;
+    if (_resumeAt != null) {
+      _resumeAt = position;
+      if (_loading.value) _jump = position;
+      _positions.add(position);
+      return;
+    }
+    final epoch = _epoch, song = _queue.value.current;
+    try {
+      await player.seek(position);
+    } catch (error) {
+      if (epoch != _epoch || !identical(_queue.value.current, song)) return;
+    }
+  }
+
+  @override
+  Future<void> rewind() => _step(const Duration(seconds: -10));
+  @override
+  Future<void> fastForward() => _step(const Duration(seconds: 10));
+
+  Future<void> _step(Duration by) async {
+    final length = mediaItem.value?.duration ?? Duration.zero;
+    final end = length - const Duration(seconds: 1);
+    final to = _position + by;
+    if (end <= Duration.zero) return;
+    if (by > Duration.zero && _position > end) return;
+    await seek(to < Duration.zero ? Duration.zero : (to > end ? end : to));
   }
 
   @override
