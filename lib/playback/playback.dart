@@ -134,6 +134,40 @@ class Playback extends BaseAudioHandler {
     );
   }
 
+  Future<void> jumpTo(int id) => _go(_queue.value.jumpTo(id));
+
+  /// Goes to a place in a song, which is added if it is not the current one.
+  Future<void> playAt(Playable item, Duration at) async {
+    final queue = _queue.value;
+    if (queue.current?.item.song.key != item.song.key) {
+      final next = queue.playNext(item);
+      return _open(next.skipNext() ?? next, position: at);
+    }
+    final epoch = _epoch;
+    _wantPlay = true;
+    await seek(at);
+    if (epoch != _epoch || !identical(_queue.value.current, queue.current)) {
+      return;
+    }
+    if (!_wantPlay) return;
+    if (!playbackState.value.playing) unawaited(play());
+  }
+
+  @override
+  Future<void> skipToNext() async {
+    final queue = _queue.value.skipNext();
+    if (queue != null) await _go(queue);
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    final queue = _queue.value.skipPrevious();
+    if (queue == null || _position > const Duration(seconds: 3)) {
+      return seek(Duration.zero);
+    }
+    await _go(queue);
+  }
+
   // Transport
 
   Duration get _position => switch (_resumeAt) {
@@ -225,6 +259,26 @@ class Playback extends BaseAudioHandler {
       ),
     );
     await super.stop();
+  }
+
+  // Loading
+
+  /// Goes to the current song of [queue], without a load if it is lined up.
+  Future<void> _go(PlayQueue<Playable> queue) async {
+    if (_resumeAt != null) {
+      return _open(queue);
+    }
+    _wantPlay = true;
+    final epoch = _epoch;
+    final left = _part;
+    left?.remote?.priority = 1;
+    try {
+      await player.seek(Duration.zero);
+    } catch (error) {
+      return;
+    }
+    unawaited(left?.release());
+    if (epoch == _epoch && _wantPlay) unawaited(_startPlayer());
   }
 
   Future<void> _open(
