@@ -81,6 +81,9 @@ class Playback extends BaseAudioHandler {
   final _loading = ValueNotifier(false);
   final _error = ValueNotifier<String?>(null);
 
+  ValueListenable<double> get loaded => _loaded;
+  final _loaded = ValueNotifier(0.0);
+
   /// The current position, a few times per second while it plays.
   Stream<Duration> get positions => _positions.stream;
   final _positions = StreamController<Duration>.broadcast();
@@ -114,6 +117,7 @@ class Playback extends BaseAudioHandler {
 
   /// A next song the player refused. It is tried again on its turn.
   int? _refused;
+  VoidCallback? _unfollow;
 
   _Part? get _part => _at < _parts.length ? _parts[_at] : null;
   _Part? get _next => _at + 1 < _parts.length ? _parts[_at + 1] : null;
@@ -245,6 +249,7 @@ class Playback extends BaseAudioHandler {
     final epoch = ++_epoch;
     _wantPlay = false;
     _resumeAt = null;
+    _follow(null);
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
     _error.value = null;
     mediaItem.add(null);
@@ -304,6 +309,7 @@ class Playback extends BaseAudioHandler {
     _queue.value = queue;
     _loading.value = true;
     if (!keepError) _error.value = null;
+    _follow(null);
     for (final part in _parts) {
       part.left = true;
     }
@@ -325,6 +331,7 @@ class Playback extends BaseAudioHandler {
     old = _parts;
     _parts = [part];
     _at = 0;
+    _follow(part);
     final native = player;
     final from = _jump ?? position;
     _jump = null;
@@ -470,6 +477,7 @@ class Playback extends BaseAudioHandler {
     _error.value = null;
     final part = _parts[index];
     if (part.bytes case final RemoteBytes bytes) bytes.priority = 32;
+    _follow(part);
     _lineUp();
   }
 
@@ -502,10 +510,30 @@ class Playback extends BaseAudioHandler {
     }
   }
 
+  // Loading progress
+
+  void _follow(_Part? part) {
+    _unfollow?.call();
+    _unfollow = null;
+    final loaded = part?.remote?.loaded;
+    if (loaded == null) {
+      _loaded.value = part == null ? 0 : 1;
+      return;
+    }
+    void changed() {
+      _loaded.value = loaded.value;
+      _prefetch();
+    }
+
+    loaded.addListener(changed);
+    _unfollow = () => loaded.removeListener(changed);
+    changed();
+  }
+
   /// Loads the start of the next song once the current one is complete.
   void _prefetch() {
     final next = _next;
-    if (next == null || next.prefetched) return;
+    if (_loaded.value < 1 || next == null || next.prefetched) return;
     next.prefetched = true;
     unawaited(next.remote?.prefetch().then((_) {}, onError: (Object _) {}));
   }
