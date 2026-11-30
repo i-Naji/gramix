@@ -22,6 +22,16 @@ typedef Playable = ({
   Future<Uri?> Function()? cover,
 });
 
+/// One song inside the native player.
+/// Reads the whole file to know its length and where each second is. Without
+/// this the players guess both in many MP3s.
+const _exact = ProgressiveAudioSourceOptions(
+  androidExtractorOptions: AndroidExtractorOptions(
+    mp3Flags: AndroidExtractorOptions.flagMp3EnableIndexSeeking,
+  ),
+  darwinAssetOptions: DarwinAssetOptions(preferPreciseDurationAndTiming: true),
+);
+
 class _Part {
   _Part(this.id, this.bytes, this.source, [this.server, this.uri]);
   final int id;
@@ -44,6 +54,11 @@ class _Part {
     final RemoteBytes b when uri != null => b,
     _ => null,
   };
+
+  /// Whether the player only guesses the length and the place in the song.
+  bool get guessed =>
+      const {'audio/mpeg', 'audio/mp3'}.contains(bytes.mime) &&
+      (source as ProgressiveAudioSource).options == null;
 
   Future<void> release() async {
     if (uri != null) await server!.remove(uri!);
@@ -126,7 +141,7 @@ class Playback extends BaseAudioHandler {
     player.currentIndexStream.listen(_onIndex);
     player.playbackEventStream.listen(_onEvent);
     player.playingStream.skip(1).listen((now) => _wantPlay = now);
-    player.positionStream.listen((_) => _positions.add(position));
+    player.positionStream.listen((_) => _onTick());
     return player;
   }
 
@@ -183,8 +198,38 @@ class Playback extends BaseAudioHandler {
 
   Duration get _position => switch (_resumeAt) {
     final at? => at,
-    _ => _player?.position ?? Duration.zero,
+    _ => _played,
   };
+
+  /// just_audio stops its clock at the length of the song, which can be a
+  /// guess that is too short.
+  Duration get _played {
+    final player = _player;
+    if (player == null) return Duration.zero;
+    if (!_late) return player.position;
+    final last = player.playbackEvent;
+    if (!player.playing) return last.updatePosition;
+    final since = DateTime.now().difference(last.updateTime);
+    return last.updatePosition + since * player.speed;
+  }
+
+  bool get _late =>
+      _resumeAt == null &&
+      (_part?.guessed ?? false) &&
+      _player?.processingState == ProcessingState.ready &&
+      _player!.position >= (_player!.duration ?? _player!.position * 2);
+
+  Timer? _ticks;
+
+  void _onTick() {
+    _positions.add(position);
+    _ticks?.cancel();
+    _ticks = _late && _player!.playing
+        ? Timer(const Duration(milliseconds: 200), () {
+            if (_late && _player!.playing) _onTick();
+          })
+        : null;
+  }
 
   @override
   Future<void> play() async {
@@ -220,6 +265,10 @@ class Playback extends BaseAudioHandler {
       if (_loading.value) _jump = position;
       _positions.add(position);
       return;
+    }
+    if (_part case final part?
+        when part.guessed && (part.remote?.complete ?? false)) {
+      return _open(_queue.value, position: position, autoplay: _wantPlay);
     }
     final epoch = _epoch, song = _queue.value.current;
     try {
@@ -373,7 +422,14 @@ class Playback extends BaseAudioHandler {
         // Streaming will report what is wrong.
       }
       if (path != null) {
-        final file = ProgressiveAudioSource(Uri.file(path), options: null);
+        // Android learns the length only at the end then.
+        final blind =
+            defaultTargetPlatform == TargetPlatform.android &&
+            entry.item.song.duration == 0;
+        final file = ProgressiveAudioSource(
+          Uri.file(path),
+          options: blind ? null : _exact,
+        );
         return _Part(entry.id, bytes, file);
       }
     }

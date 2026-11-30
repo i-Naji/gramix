@@ -55,6 +55,8 @@ class TelegramBytes implements RemoteBytes {
   String get mime => song.mime;
 
   @override
+  bool get complete => _complete;
+  @override
   ValueListenable<double> get loaded => _loaded;
   final _loaded = ValueNotifier(0.0);
 

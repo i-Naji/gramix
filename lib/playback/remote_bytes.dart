@@ -5,6 +5,9 @@ import 'package:gramix/playback/range_server.dart';
 abstract interface class RemoteBytes implements SongBytes {
   ValueListenable<double> get loaded;
 
+  /// Whether all of it is on the phone. [loaded] can be 1 before that.
+  bool get complete;
+
   bool get stalled;
 
   /// 32 for the current song, less for the next one.
