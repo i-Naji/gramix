@@ -35,6 +35,7 @@ class _Part {
 
   Object? get failure =>
       _failure is Stalled && !(remote?.stalled ?? true) ? null : _failure;
+  bool prefetched = false;
 
   /// Another song was chosen, but this one plays until that is loaded.
   bool left = false;
@@ -109,7 +110,13 @@ class Playback extends BaseAudioHandler {
   /// Where to load the current song again. Null while the player has it.
   Duration? _resumeAt;
 
+  int? _opening;
+
+  /// A next song the player refused. It is tried again on its turn.
+  int? _refused;
+
   _Part? get _part => _at < _parts.length ? _parts[_at] : null;
+  _Part? get _next => _at + 1 < _parts.length ? _parts[_at + 1] : null;
 
   AudioPlayer _start(AudioPlayer player) {
     player.currentIndexStream.listen(_onIndex);
@@ -265,7 +272,7 @@ class Playback extends BaseAudioHandler {
 
   /// Goes to the current song of [queue], without a load if it is lined up.
   Future<void> _go(PlayQueue<Playable> queue) async {
-    if (_resumeAt != null) {
+    if (_resumeAt != null || _next == null || _next!.id != queue.current?.id) {
       return _open(queue);
     }
     _wantPlay = true;
@@ -292,6 +299,8 @@ class Playback extends BaseAudioHandler {
     final epoch = ++_epoch;
     _wantPlay = autoplay;
     _resumeAt = position;
+    _refused = null;
+    _opening = null;
     _queue.value = queue;
     _loading.value = true;
     if (!keepError) _error.value = null;
@@ -338,6 +347,7 @@ class Playback extends BaseAudioHandler {
     }
     _resumeAt = null;
     _loading.value = false;
+    _lineUp();
     if (_wantPlay) unawaited(_startPlayer());
   }
 
@@ -378,6 +388,59 @@ class Playback extends BaseAudioHandler {
     await old?.close();
   }
 
+  /// Keeps the next song ready inside the player.
+  void _lineUp() => unawaited(_lineUpNext());
+
+  Future<void> _lineUpNext() async {
+    final epoch = _epoch;
+    bool stale() => epoch != _epoch || _resumeAt != null;
+    QueueEntry<Playable>? wanted() {
+      final next = _queue.value.upNext;
+      return next?.id == _refused ? null : next;
+    }
+
+    if (stale() || _next?.id == wanted()?.id) return;
+    if (_next != null) {
+      await _inOrder(() async {
+        if (stale() || _next == null || _next!.id == wanted()?.id) return;
+        final from = _at + 1;
+        final old = _parts.sublist(from);
+        _parts.removeRange(from, _parts.length);
+        await player.removeAudioSourceRange(from, from + old.length);
+        for (final part in old) {
+          unawaited(part.release());
+        }
+      });
+    }
+    final want = wanted();
+    if (stale() || want == null || _next != null || _opening == want.id) return;
+    // Opened outside the queue of edits, as it can take long.
+    _opening = want.id;
+    final _Part part;
+    try {
+      part = await _build(want, priority: 16);
+    } catch (_) {
+      // It is tried again on its turn.
+      return;
+    } finally {
+      if (epoch == _epoch && _opening == want.id) _opening = null;
+    }
+    await _inOrder(() async {
+      if (stale() || wanted()?.id != want.id || _next != null) {
+        await part.release();
+        return _lineUp();
+      }
+      _parts.add(part);
+      try {
+        await player.addAudioSource(part.source);
+      } catch (_) {
+        _parts.remove(part);
+        return part.release();
+      }
+      _prefetch();
+    });
+  }
+
   Future<void> _inOrder(Future<void> Function() job) => _edits = _edits
       .then((_) => job().timeout(const Duration(seconds: 10)))
       .then((_) {}, onError: (Object _) {});
@@ -407,6 +470,7 @@ class Playback extends BaseAudioHandler {
     _error.value = null;
     final part = _parts[index];
     if (part.bytes case final RemoteBytes bytes) bytes.priority = 32;
+    _lineUp();
   }
 
   void _onEvent(PlaybackEvent event) {
@@ -436,5 +500,13 @@ class Playback extends BaseAudioHandler {
     } else if (player.playing) {
       unawaited(pause());
     }
+  }
+
+  /// Loads the start of the next song once the current one is complete.
+  void _prefetch() {
+    final next = _next;
+    if (next == null || next.prefetched) return;
+    next.prefetched = true;
+    unawaited(next.remote?.prefetch().then((_) {}, onError: (Object _) {}));
   }
 }
