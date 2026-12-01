@@ -84,6 +84,8 @@ class Playback extends BaseAudioHandler {
     ),
   );
 
+  static const _maxFailures = 3;
+
   static final _shuffleButton = MediaControl.custom(
     androidIcon: 'drawable/ic_shuffle',
     label: 'Turn shuffle on',
@@ -161,6 +163,8 @@ class Playback extends BaseAudioHandler {
 
   /// Where to load the current song again. Null while the player has it.
   Duration? _resumeAt;
+  int _failures = 0;
+  int? _handling;
 
   int? _opening;
 
@@ -168,12 +172,15 @@ class Playback extends BaseAudioHandler {
   int? _refused;
   VoidCallback? _unfollow;
 
+  int? _skipping;
+
   _Part? get _part => _at < _parts.length ? _parts[_at] : null;
   _Part? get _next => _at + 1 < _parts.length ? _parts[_at + 1] : null;
 
   AudioPlayer _start(AudioPlayer player) {
     player.currentIndexStream.listen(_onIndex);
-    player.playbackEventStream.listen(_onEvent);
+    player.playbackEventStream.listen(_onEvent, onError: _onError);
+    player.errorStream.listen(_onError);
     player.playingStream.skip(1).listen((now) => _wantPlay = now);
     player.positionStream.listen((_) => _onTick());
     return player;
@@ -185,6 +192,7 @@ class Playback extends BaseAudioHandler {
     bool shuffle = false,
   }) async {
     if (items.isEmpty) return;
+    _failures = 0;
     await _open(
       PlayQueue.of(
         items,
@@ -205,6 +213,7 @@ class Playback extends BaseAudioHandler {
   Future<void> playAt(Playable item, Duration at) async {
     final queue = _queue.value;
     if (queue.current?.item.song.key != item.song.key) {
+      _failures = 0;
       final next = queue.playNext(item);
       return _open(next.skipNext() ?? next, position: at);
     }
@@ -314,6 +323,7 @@ class Playback extends BaseAudioHandler {
     _wantPlay = true;
     final at = _resumeAt;
     if (at != null && !_loading.value) {
+      _failures = 0;
       return _open(_queue.value, position: at);
     }
     _loading.value ? _publish() : await _startPlayer();
@@ -321,11 +331,15 @@ class Playback extends BaseAudioHandler {
 
   Future<void> _startPlayer() async {
     final epoch = _epoch;
-    if (player.processingState == ProcessingState.completed) {
-      await player.seek(Duration.zero);
+    try {
+      if (player.processingState == ProcessingState.completed) {
+        await player.seek(Duration.zero);
+      }
+      // It can be paused by now.
+      if (epoch == _epoch && _wantPlay) await player.play();
+    } catch (error) {
+      if (epoch == _epoch) _onError(error);
     }
-    // It can be paused by now.
-    if (epoch == _epoch && _wantPlay) await player.play();
   }
 
   @override
@@ -354,6 +368,7 @@ class Playback extends BaseAudioHandler {
       await player.seek(position);
     } catch (error) {
       if (epoch != _epoch || !identical(_queue.value.current, song)) return;
+      _onError(error);
     }
   }
 
@@ -407,17 +422,22 @@ class Playback extends BaseAudioHandler {
 
   /// Goes to the current song of [queue], without a load if it is lined up.
   Future<void> _go(PlayQueue<Playable> queue) async {
+    _failures = 0;
     if (_resumeAt != null || _next == null || _next!.id != queue.current?.id) {
       return _open(queue);
     }
     _wantPlay = true;
-    final epoch = _epoch;
+    final epoch = _epoch, index = _skipping = _at + 1;
     final left = _part;
     left?.remote?.priority = 1;
+    _arrive(index, queue);
     try {
-      await player.seek(Duration.zero);
+      await player.seek(Duration.zero, index: index);
     } catch (error) {
+      if (epoch == _epoch && index == _at) _onError(error);
       return;
+    } finally {
+      if (_skipping == index) _skipping = null;
     }
     unawaited(left?.release());
     if (epoch == _epoch && _wantPlay) unawaited(_startPlayer());
@@ -435,6 +455,7 @@ class Playback extends BaseAudioHandler {
     _wantPlay = autoplay;
     _shown = true;
     _resumeAt = position;
+    _skipping = _jump = null;
     _refused = null;
     _opening = null;
     _queue.value = queue;
@@ -451,52 +472,62 @@ class Playback extends BaseAudioHandler {
     }
     _show(entry, cover: again);
     _publish();
-    await _edits;
-    if (epoch != _epoch) return;
-    if (!autoplay) await player.pause();
-    if (_server != null && !await _server!.alive) await _dropServer();
-    // Closed once the new song is loaded, or the player reports an error.
-    var old = <_Part>[];
-    void letGo() {
-      for (final part in old) {
-        unawaited(part.release());
-      }
-      old = [];
-    }
-
-    final part = await _build(entry, priority: 32, onRequest: letGo);
-    if (epoch != _epoch) return await part.release();
-    old = _parts;
-    _parts = [part];
-    _at = 0;
-    _follow(part);
-    final native = player;
-    final from = _jump ?? position;
-    _jump = null;
-    final request = native
-        .setAudioSources([part.source], initialIndex: 0, initialPosition: from)
-        .whenComplete(() {});
     try {
-      await Future.any([
-        request.then<void>((_) {}),
-      ]).timeout(const Duration(seconds: 45));
-    } finally {
-      letGo();
-    }
-    if (epoch != _epoch) return;
-    while (_jump != null) {
-      final to = _jump;
-      _jump = null;
-      await Future.any([native.seek(to)]).timeout(const Duration(seconds: 45));
+      await _edits;
       if (epoch != _epoch) return;
+      if (!autoplay) await player.pause();
+      if (_server != null && !await _server!.alive) await _dropServer();
+      // Closed once the new song is loaded, or the player reports an error.
+      var old = <_Part>[];
+      void letGo() {
+        for (final part in old) {
+          unawaited(part.release());
+        }
+        old = [];
+      }
+
+      final part = await _build(entry, priority: 32, onRequest: letGo);
+      if (epoch != _epoch) return await part.release();
+      old = _parts;
+      _parts = [part];
+      _at = 0;
+      _follow(part);
+      final native = player;
+      final from = _jump ?? position;
+      _jump = null;
+      final request = native
+          .setAudioSources(
+            [part.source],
+            initialIndex: 0,
+            initialPosition: from,
+          )
+          .whenComplete(() {});
+      try {
+        await Future.any([
+          request.then<void>((_) {}),
+        ]).timeout(const Duration(seconds: 45));
+      } finally {
+        letGo();
+      }
+      if (epoch != _epoch) return;
+      while (_jump != null) {
+        final to = _jump;
+        _jump = null;
+        await Future.any([
+          native.seek(to),
+        ]).timeout(const Duration(seconds: 45));
+        if (epoch != _epoch) return;
+      }
+      _resumeAt = null;
+      _loading.value = false;
+      _hush(false);
+      if (!_wantPlay || native.playing) _publish();
+      _setDuration(player.duration);
+      _lineUp();
+      if (_wantPlay) unawaited(_startPlayer());
+    } catch (error) {
+      if (epoch == _epoch) await _broken(error);
     }
-    _resumeAt = null;
-    _loading.value = false;
-    _hush(false);
-    if (!_wantPlay || native.playing) _publish();
-    _setDuration(player.duration);
-    _lineUp();
-    if (_wantPlay) unawaited(_startPlayer());
   }
 
   Future<_Part> _build(
@@ -532,6 +563,14 @@ class Playback extends BaseAudioHandler {
       onOffset: (_) => onRequest?.call(),
       onError: (error) {
         part.failure = error;
+        // The buffer plays to its end first.
+        if (part == _part &&
+            !part.left &&
+            (_loading.value ||
+                (_resumeAt == null &&
+                    player.processingState == ProcessingState.buffering))) {
+          unawaited(_broken(error));
+        }
       },
     );
     return part = _Part(entry.id, bytes, AudioSource.uri(uri), server, uri);
@@ -608,6 +647,7 @@ class Playback extends BaseAudioHandler {
     final queue = _queue.value;
     final id = _parts[index].id;
     if (queue.entries.any((e) => e.id == id)) {
+      _failures = 0;
       _arrive(index, queue.jumpTo(id));
     } else {
       unawaited(_open(queue.advance() ?? queue, autoplay: _wantPlay));
@@ -643,12 +683,14 @@ class Playback extends BaseAudioHandler {
   }
 
   void _react() {
-    if (_resumeAt != null) return;
+    if (_resumeAt != null || _skipping != null) return;
     switch (player.processingState) {
       case ProcessingState.completed:
         _finished();
       case ProcessingState.buffering when _part?.failure != null:
+        unawaited(_broken(_part!.failure!));
       case ProcessingState.ready when _position.inSeconds > 0:
+        _failures = 0;
       default:
     }
   }
@@ -660,6 +702,80 @@ class Playback extends BaseAudioHandler {
     } else if (player.playing) {
       unawaited(pause());
     }
+  }
+
+  void _onError(Object error) {
+    // A load that fails says so itself.
+    if (_resumeAt != null || mediaItem.value == null) return;
+    if (error case PlayerException(:final index?) when index != _at) {
+      if (index == _at + 1) {
+        _refused = _next?.id;
+        _lineUp();
+      }
+      return;
+    }
+    unawaited(_broken(error));
+  }
+
+  /// Decides between waiting for the connection and skipping the song.
+  Future<void> _broken(Object error) async {
+    final epoch = _epoch;
+    final part = (_part?.left ?? true) ? null : _part;
+    if (_handling == epoch) return;
+    _handling = epoch;
+    final at = _position;
+    final cause = part?.failure ?? error;
+    if (cause is Stalled || cause is TimeoutException) {
+      return _halt(at, 'Connection lost. Tap play to continue.');
+    }
+    // Another song would get the same answer.
+    if (cause case NoConnection() || Unreachable() || FloodWait()) {
+      return _halt(at, (cause as Problem).message);
+    }
+    if (cause is SongGone) return _drop();
+    final server = part?.server;
+    if (server != null && part?.failure == null && !await server.alive) {
+      if (epoch != _epoch) return;
+      return _open(_queue.value, position: at, autoplay: _wantPlay);
+    }
+    if (epoch != _epoch) return;
+    final title = _queue.value.current?.item.song.title ?? '';
+    final why = cause is Problem ? cause.message : 'This phone can\'t play it.';
+    final message = 'Skipped "$title". $why';
+    final next = _queue.value.skipNext();
+    if (++_failures >= _maxFailures || next == null) {
+      return _halt(Duration.zero, message);
+    }
+    _error.value = message;
+    await _open(next, autoplay: _wantPlay, keepError: true);
+  }
+
+  /// Takes a deleted song out and goes on with the next.
+  Future<void> _drop() async {
+    final queue = _queue.value;
+    final gone = queue.current;
+    if (gone == null) return;
+    final message = '"${gone.item.song.title}" is no longer on Telegram.';
+    final more = queue.skipNext() != null;
+    final left = queue.remove(gone.id);
+    if (left.current == null) return _halt(Duration.zero, message);
+    if (more) {
+      _error.value = message;
+      return _open(left, autoplay: _wantPlay, keepError: true);
+    }
+    _queue.value = left;
+    _show(left.current!);
+    await _halt(Duration.zero, message);
+  }
+
+  /// Stays on the song without the player.
+  Future<void> _halt(Duration at, [String? message]) async {
+    _epoch++;
+    _resumeAt = at;
+    _loading.value = false;
+    _error.value = message;
+    await pause();
+    _publish();
   }
 
   // Loading progress
