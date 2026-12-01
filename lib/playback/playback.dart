@@ -84,6 +84,29 @@ class Playback extends BaseAudioHandler {
     ),
   );
 
+  static final _shuffleButton = MediaControl.custom(
+    androidIcon: 'drawable/ic_shuffle',
+    label: 'Turn shuffle on',
+    name: 'shuffle',
+  );
+  static final _shuffleOffButton = MediaControl.custom(
+    androidIcon: 'drawable/ic_shuffle_on',
+    label: 'Turn shuffle off',
+    name: 'shuffle',
+  );
+  static final _repeatButtons = {
+    for (final (repeat, icon, label) in const [
+      (Repeat.off, 'ic_repeat', 'Repeat all'),
+      (Repeat.all, 'ic_repeat_on', 'Repeat one'),
+      (Repeat.one, 'ic_repeat_one', 'Turn repeat off'),
+    ])
+      repeat: MediaControl.custom(
+        androidIcon: 'drawable/$icon',
+        label: label,
+        name: 'repeat',
+      ),
+  };
+
   final AudioPlayer Function() _createPlayer;
   final Future<RangeServer> Function() _openServer;
   AudioPlayer? _player;
@@ -203,6 +226,43 @@ class Playback extends BaseAudioHandler {
       return seek(Duration.zero);
     }
     await _go(queue);
+  }
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    final on = shuffleMode != .none;
+    _edit(_queue.value.withShuffle(on));
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async => _edit(
+    _queue.value.withRepeat(switch (repeatMode) {
+      .none => Repeat.off,
+      .one => Repeat.one,
+      .all || .group => Repeat.all,
+    }),
+  );
+
+  /// The extra buttons in the Android notification.
+  @override
+  Future<void> customAction(String name, [Map<String, dynamic>? extras]) async {
+    final queue = _queue.value;
+    switch (name) {
+      case 'shuffle':
+        await setShuffleMode(queue.shuffled ? .none : .all);
+      case 'repeat':
+        await setRepeatMode(switch (queue.repeat) {
+          Repeat.off => .all,
+          Repeat.all => .one,
+          Repeat.one => .none,
+        });
+    }
+  }
+
+  void _edit(PlayQueue<Playable> queue) {
+    _queue.value = queue;
+    _publish();
+    _lineUp();
   }
 
   // Transport
@@ -679,7 +739,10 @@ class Playback extends BaseAudioHandler {
           MediaControl.skipToPrevious,
           playing ? MediaControl.pause : MediaControl.play,
           MediaControl.skipToNext,
-          if (defaultTargetPlatform == TargetPlatform.android) ...[],
+          if (defaultTargetPlatform == TargetPlatform.android) ...[
+            queue.shuffled ? _shuffleOffButton : _shuffleButton,
+            _repeatButtons[queue.repeat]!,
+          ],
         ],
         androidCompactActionIndices: const [0, 1, 2],
         systemActions: const {MediaAction.seek},
