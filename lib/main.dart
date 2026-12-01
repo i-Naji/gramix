@@ -1,5 +1,28 @@
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/playback/playback.dart';
 import 'package:gramix/ui/app.dart';
 
-void main() => runApp(const ProviderScope(child: Gramix()));
+Future<Playback> initializePlayback() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  return AudioService.init(
+    builder: Playback.new,
+    config: const AudioServiceConfig(
+      androidNotificationChannelId: 'sh.naji.gramix.playback',
+      androidNotificationChannelName: 'Playback',
+      androidNotificationOngoing: true,
+      androidNotificationIcon: 'drawable/ic_notification',
+    ),
+  );
+}
+
+Future<void> main() async {
+  final audio = await initializePlayback();
+  runApp(
+    ProviderScope(
+      overrides: [playbackProvider.overrideWithValue(audio)],
+      child: const Gramix(),
+    ),
+  );
+}

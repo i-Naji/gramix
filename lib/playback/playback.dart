@@ -89,6 +89,15 @@ class Playback extends BaseAudioHandler {
   AudioPlayer? _player;
   RangeServer? _server;
 
+  /// The last song plays on muted, so the phone doesn't put us to sleep.
+  bool _hushed = false;
+
+  void _hush(bool on) {
+    if (on == _hushed) return;
+    _hushed = on;
+    _player?.setVolume(on ? 0 : 1).ignore();
+  }
+
   AudioPlayer get player => _player ??= _start(_createPlayer());
 
   ValueListenable<PlayQueue<Playable>> get playQueue => _queue;
@@ -122,6 +131,8 @@ class Playback extends BaseAudioHandler {
   Future<void> _edits = Future.value();
 
   bool _wantPlay = false;
+
+  bool _shown = false;
 
   Duration? _jump;
 
@@ -222,6 +233,7 @@ class Playback extends BaseAudioHandler {
   Timer? _ticks;
 
   void _onTick() {
+    if (_resumeAt == null && _player?.currentIndex == _at) _keepUp();
     _positions.add(position);
     _ticks?.cancel();
     _ticks = _late && _player!.playing
@@ -239,7 +251,7 @@ class Playback extends BaseAudioHandler {
     if (at != null && !_loading.value) {
       return _open(_queue.value, position: at);
     }
-    await _startPlayer();
+    _loading.value ? _publish() : await _startPlayer();
   }
 
   Future<void> _startPlayer() async {
@@ -255,6 +267,8 @@ class Playback extends BaseAudioHandler {
   Future<void> pause() async {
     _wantPlay = false;
     await _player?.pause();
+    // A player that is quiet already doesn't report this.
+    if (_loading.value) _publish();
   }
 
   @override
@@ -297,6 +311,7 @@ class Playback extends BaseAudioHandler {
     if (mediaItem.value == null) return _edits;
     final epoch = ++_epoch;
     _wantPlay = false;
+    _shown = false;
     _resumeAt = null;
     _follow(null);
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
@@ -312,6 +327,7 @@ class Playback extends BaseAudioHandler {
       ]);
     });
     if (epoch != _epoch) return;
+    _hush(false);
     playbackState.add(
       playbackState.value.copyWith(
         playing: false,
@@ -352,16 +368,24 @@ class Playback extends BaseAudioHandler {
     if (entry == null) return stop();
     final epoch = ++_epoch;
     _wantPlay = autoplay;
+    _shown = true;
     _resumeAt = position;
     _refused = null;
     _opening = null;
     _queue.value = queue;
     _loading.value = true;
     if (!keepError) _error.value = null;
+    final shown = mediaItem.value;
+    final again = _part?.id == entry.id && shown?.id == entry.item.song.key
+        ? shown?.artUri
+        : null;
     _follow(null);
+    if (_player?.playing ?? false) _hush(true);
     for (final part in _parts) {
       part.left = true;
     }
+    _show(entry, cover: again);
+    _publish();
     await _edits;
     if (epoch != _epoch) return;
     if (!autoplay) await player.pause();
@@ -403,6 +427,9 @@ class Playback extends BaseAudioHandler {
     }
     _resumeAt = null;
     _loading.value = false;
+    _hush(false);
+    if (!_wantPlay || native.playing) _publish();
+    _setDuration(player.duration);
     _lineUp();
     if (_wantPlay) unawaited(_startPlayer());
   }
@@ -531,14 +558,18 @@ class Playback extends BaseAudioHandler {
     _at = index;
     _queue.value = queue;
     _error.value = null;
+    _show(queue.current!);
     final part = _parts[index];
     if (part.bytes case final RemoteBytes bytes) bytes.priority = 32;
     _follow(part);
+    _publish();
     _lineUp();
   }
 
   void _onEvent(PlaybackEvent event) {
+    _publish();
     if (_resumeAt != null || mediaItem.value == null) return;
+    if (event.currentIndex == _at) _setDuration(event.duration);
     // just_audio is still sending this event, so don't call it from here.
     final epoch = _epoch;
     scheduleMicrotask(() {
@@ -592,5 +623,88 @@ class Playback extends BaseAudioHandler {
     if (_loaded.value < 1 || next == null || next.prefetched) return;
     next.prefetched = true;
     unawaited(next.remote?.prefetch().then((_) {}, onError: (Object _) {}));
+  }
+
+  // Lock screen
+
+  void _show(QueueEntry<Playable> entry, {Uri? cover}) {
+    final (:song, open: _, cover: find) = entry.item;
+    mediaItem.add(
+      MediaItem(
+        id: song.key,
+        title: song.title,
+        artist: song.artist,
+        duration: Duration(seconds: song.duration),
+        artUri: cover,
+      ),
+    );
+    _positions.add(_position);
+  }
+
+  void _setDuration(Duration? duration) {
+    final item = mediaItem.value;
+    if (duration == null || item == null || item.duration == duration) return;
+    final song = _queue.value.current?.item.song;
+    final known = Duration(seconds: song?.duration ?? 0);
+    if (_part?.guessed ?? false) {
+      // Telegram can be wrong too.
+      if (known > Duration.zero && _position <= known) return;
+      if (duration < _position) return;
+    }
+    mediaItem.add(item.copyWith(duration: duration));
+  }
+
+  /// Makes the song longer if it goes on after its end.
+  void _keepUp() {
+    _setDuration(_player?.duration);
+    final item = mediaItem.value, at = _position;
+    final length = item?.duration ?? Duration.zero;
+    if (_player?.duration == null || !(_part?.guessed ?? false)) return;
+    if (at < length + const Duration(seconds: 1)) return;
+    mediaItem.add(item!.copyWith(duration: at + const Duration(seconds: 30)));
+  }
+
+  void _publish() {
+    if (mediaItem.value == null) return;
+    final queue = _queue.value;
+    final state = _player?.processingState ?? ProcessingState.idle;
+    final parked = _resumeAt != null && !_loading.value;
+    final ended = !parked && state == ProcessingState.completed;
+    // Between two songs the player is idle, but the controls should stay.
+    final between = _loading.value || (ended && queue.advance() != null);
+    final playing = between ? _wantPlay : (_player?.playing ?? false) && !ended;
+    playbackState.add(
+      playbackState.value.copyWith(
+        controls: [
+          MediaControl.skipToPrevious,
+          playing ? MediaControl.pause : MediaControl.play,
+          MediaControl.skipToNext,
+          if (defaultTargetPlatform == TargetPlatform.android) ...[],
+        ],
+        androidCompactActionIndices: const [0, 1, 2],
+        systemActions: const {MediaAction.seek},
+        processingState: switch (state) {
+          _ when between => AudioProcessingState.loading,
+          _ when parked || state == ProcessingState.idle =>
+            _shown ? AudioProcessingState.ready : AudioProcessingState.idle,
+          ProcessingState.idle => AudioProcessingState.idle,
+          ProcessingState.loading => AudioProcessingState.loading,
+          ProcessingState.buffering => AudioProcessingState.buffering,
+          ProcessingState.ready => AudioProcessingState.ready,
+          ProcessingState.completed => AudioProcessingState.completed,
+        },
+        playing: playing,
+        updatePosition: _position,
+        bufferedPosition: _player?.bufferedPosition ?? Duration.zero,
+        shuffleMode: queue.shuffled
+            ? AudioServiceShuffleMode.all
+            : AudioServiceShuffleMode.none,
+        repeatMode: switch (queue.repeat) {
+          Repeat.off => AudioServiceRepeatMode.none,
+          Repeat.one => AudioServiceRepeatMode.one,
+          Repeat.all => AudioServiceRepeatMode.all,
+        },
+      ),
+    );
   }
 }
