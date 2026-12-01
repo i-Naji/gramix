@@ -194,6 +194,11 @@ class Playback extends BaseAudioHandler {
     );
   }
 
+  /// Pauses for a call or unplugged headphones, also during a load.
+  void quiet() {
+    if (_loading.value) unawaited(pause());
+  }
+
   Future<void> jumpTo(int id) => _go(_queue.value.jumpTo(id));
 
   /// Goes to a place in a song, which is added if it is not the current one.

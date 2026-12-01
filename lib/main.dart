@@ -1,4 +1,5 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/playback/playback.dart';
@@ -6,7 +7,7 @@ import 'package:gramix/ui/app.dart';
 
 Future<Playback> initializePlayback() async {
   WidgetsFlutterBinding.ensureInitialized();
-  return AudioService.init(
+  final audio = await AudioService.init(
     builder: Playback.new,
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'sh.naji.gramix.playback',
@@ -15,6 +16,14 @@ Future<Playback> initializePlayback() async {
       androidNotificationIcon: 'drawable/ic_notification',
     ),
   );
+  final session = await AudioSession.instance;
+  await session.configure(const AudioSessionConfiguration.music());
+  session.becomingNoisyEventStream.listen((_) => audio.quiet());
+  session.interruptionEventStream.listen((event) {
+    // For a short sound, others only play softer.
+    if (event.begin && event.type != AudioInterruptionType.duck) audio.quiet();
+  });
+  return audio;
 }
 
 Future<void> main() async {
