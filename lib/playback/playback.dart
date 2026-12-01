@@ -112,7 +112,10 @@ class Playback extends BaseAudioHandler {
   final AudioPlayer Function() _createPlayer;
   final Future<RangeServer> Function() _openServer;
   AudioPlayer? _player;
+  List<StreamSubscription<Object?>> _reports = [];
   RangeServer? _server;
+
+  bool _busy = false;
 
   /// The last song plays on muted, so the phone doesn't put us to sleep.
   bool _hushed = false;
@@ -153,6 +156,9 @@ class Playback extends BaseAudioHandler {
   /// Grows with every load and stop, so late answers can be ignored.
   int _epoch = 0;
 
+  /// Frees a load the native player never answers.
+  Completer<void>? _pending;
+
   Future<void> _edits = Future.value();
 
   bool _wantPlay = false;
@@ -178,12 +184,48 @@ class Playback extends BaseAudioHandler {
   _Part? get _next => _at + 1 < _parts.length ? _parts[_at + 1] : null;
 
   AudioPlayer _start(AudioPlayer player) {
-    player.currentIndexStream.listen(_onIndex);
-    player.playbackEventStream.listen(_onEvent, onError: _onError);
-    player.errorStream.listen(_onError);
-    player.playingStream.skip(1).listen((now) => _wantPlay = now);
-    player.positionStream.listen((_) => _onTick());
+    _reports = [
+      player.currentIndexStream.listen(_onIndex),
+      player.playbackEventStream.listen(_onEvent, onError: _onError),
+      player.errorStream.listen(_onError),
+      // The player also pauses by itself, for calls and unplugged headphones.
+      player.playingStream.skip(1).listen((now) {
+        if (now != player.playing) return;
+        if (now && _resumeAt != null && !_loading.value) {
+          // The end of a call can resume a player that we gave up on.
+          return unawaited(player.pause());
+        }
+        if (_loading.value) {
+          if (!_hushed) return;
+          _wantPlay = now;
+          return _publish();
+        }
+        _wantPlay = now;
+      }),
+      player.positionStream.listen((_) => _onTick()),
+    ];
     return player;
+  }
+
+  /// A stuck load can block just_audio forever, so start a new player.
+  void _abandonPlayer() {
+    final old = _player;
+    final parts = _parts;
+    for (final report in _reports) {
+      unawaited(report.cancel());
+    }
+    _player = null;
+    _parts = [];
+    _at = 0;
+    _busy = _hushed = false;
+    unawaited(
+      _inOrder(
+        () => Future.wait([
+          ?old?.dispose(),
+          for (final part in parts) part.release(),
+        ]),
+      ),
+    );
   }
 
   Future<void> playAll(
@@ -390,6 +432,8 @@ class Playback extends BaseAudioHandler {
   Future<void> stop() async {
     if (mediaItem.value == null) return _edits;
     final epoch = ++_epoch;
+    _pending?.complete();
+    _pending = null;
     _wantPlay = false;
     _shown = false;
     _resumeAt = null;
@@ -397,6 +441,7 @@ class Playback extends BaseAudioHandler {
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
     _error.value = null;
     mediaItem.add(null);
+    if (_busy) _abandonPlayer();
     final old = _parts;
     _parts = [];
     _at = 0;
@@ -452,6 +497,8 @@ class Playback extends BaseAudioHandler {
     final entry = queue.current;
     if (entry == null) return stop();
     final epoch = ++_epoch;
+    _pending?.complete();
+    final cancelled = _pending = Completer<void>();
     _wantPlay = autoplay;
     _shown = true;
     _resumeAt = position;
@@ -466,6 +513,7 @@ class Playback extends BaseAudioHandler {
         ? shown?.artUri
         : null;
     _follow(null);
+    if (_busy) _abandonPlayer();
     if (_player?.playing ?? false) _hush(true);
     for (final part in _parts) {
       part.left = true;
@@ -495,16 +543,20 @@ class Playback extends BaseAudioHandler {
       final native = player;
       final from = _jump ?? position;
       _jump = null;
+      _busy = true;
       final request = native
           .setAudioSources(
             [part.source],
             initialIndex: 0,
             initialPosition: from,
           )
-          .whenComplete(() {});
+          .whenComplete(() {
+            if (native == _player) _busy = false;
+          });
       try {
         await Future.any([
           request.then<void>((_) {}),
+          cancelled.future,
         ]).timeout(const Duration(seconds: 45));
       } finally {
         letGo();
@@ -515,6 +567,7 @@ class Playback extends BaseAudioHandler {
         _jump = null;
         await Future.any([
           native.seek(to),
+          cancelled.future,
         ]).timeout(const Duration(seconds: 45));
         if (epoch != _epoch) return;
       }
@@ -771,6 +824,8 @@ class Playback extends BaseAudioHandler {
   /// Stays on the song without the player.
   Future<void> _halt(Duration at, [String? message]) async {
     _epoch++;
+    _pending?.complete();
+    _pending = null;
     _resumeAt = at;
     _loading.value = false;
     _error.value = message;
