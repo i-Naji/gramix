@@ -130,7 +130,9 @@ class Playback extends BaseAudioHandler {
 
   ValueListenable<PlayQueue<Playable>> get playQueue => _queue;
   final _queue = ValueNotifier(PlayQueue<Playable>.empty());
+  ValueListenable<bool> get loading => _loading;
   final _loading = ValueNotifier(false);
+  ValueListenable<String?> get error => _error;
   final _error = ValueNotifier<String?>(null);
 
   ValueListenable<double> get loaded => _loaded;
