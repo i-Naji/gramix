@@ -116,6 +116,21 @@ void main() {
       expect((title(), player.volume, player.playing), ('B', 1, true));
     });
 
+    test('a stopped load leaves the next song its sound', () async {
+      await start('A');
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('B')));
+      await settle();
+      await audio.cancelLoading();
+      expect(player.playing, isFalse);
+      player.playing = true;
+      await settle();
+      expect(player.playing, isFalse);
+      await audio.play();
+      await settle();
+      expect((title(), player.volume, player.playing), ('B', 1, true));
+    });
+
     test('a phone call during a load holds back the new song', () async {
       await start('A');
       final slow = Completer<Duration?>();

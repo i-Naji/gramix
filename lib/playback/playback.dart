@@ -135,6 +135,10 @@ class Playback extends BaseAudioHandler {
   ValueListenable<String?> get error => _error;
   final _error = ValueNotifier<String?>(null);
 
+  /// The load was stopped by hand.
+  ValueListenable<bool> get cancelled => _cancelled;
+  final _cancelled = ValueNotifier(false);
+
   ValueListenable<double> get loaded => _loaded;
   final _loaded = ValueNotifier(0.0);
 
@@ -249,6 +253,29 @@ class Playback extends BaseAudioHandler {
   /// Pauses for a call or unplugged headphones, also during a load.
   void quiet() {
     if (_loading.value) unawaited(pause());
+  }
+
+  /// Lets go of the current song's bytes, but stays on it.
+  Future<void> park() async {
+    if (mediaItem.value == null) return;
+    final halt = _resumeAt == null || _loading.value ? _halt(_position) : null;
+    final epoch = _epoch;
+    await halt;
+    await _inOrder(() async {
+      if (epoch != _epoch) return;
+      final old = _parts;
+      _parts = [];
+      _at = 0;
+      await Future.wait([for (final part in old) part.release()]);
+    });
+  }
+
+  Future<void> cancelLoading() async {
+    if (!_loading.value) return;
+    final parked = park();
+    _follow(null);
+    _cancelled.value = true;
+    await parked;
   }
 
   Future<void> playNext(Playable item) async => _queue.value.current == null
@@ -466,6 +493,7 @@ class Playback extends BaseAudioHandler {
     _resumeAt = null;
     _follow(null);
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
+    _loading.value = _cancelled.value = false;
     _error.value = null;
     mediaItem.add(null);
     if (_busy) _abandonPlayer();
@@ -534,6 +562,7 @@ class Playback extends BaseAudioHandler {
     _opening = null;
     _queue.value = queue;
     _loading.value = true;
+    _cancelled.value = false;
     if (!keepError) _error.value = null;
     final shown = mediaItem.value;
     final again = _part?.id == entry.id && shown?.id == entry.item.song.key
