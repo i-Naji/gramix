@@ -22,6 +22,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/surf.mp3
+    - assets/rain.m4a
   fonts:
     - family: Vazirmatn Arabic
       fonts:
