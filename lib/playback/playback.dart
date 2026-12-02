@@ -156,6 +156,17 @@ class Playback extends BaseAudioHandler {
     _positions.add(position);
   }
 
+  ValueListenable<double> get speed => _speed;
+  final _speed = ValueNotifier(1.0);
+
+  /// The speed that was chosen for the chat of a song.
+  double? Function(Song song)? speedOf;
+
+  double get usualSpeed => _usual.value;
+  set usualSpeed(double speed) => _usual.value = speed;
+  ValueListenable<double> get usual => _usual;
+  final _usual = ValueNotifier(1.0);
+
   List<_Part> _parts = [];
   int _at = 0;
 
@@ -190,6 +201,7 @@ class Playback extends BaseAudioHandler {
   _Part? get _next => _at + 1 < _parts.length ? _parts[_at + 1] : null;
 
   AudioPlayer _start(AudioPlayer player) {
+    if (_speed.value != 1) player.setSpeed(_speed.value).ignore();
     _reports = [
       player.currentIndexStream.listen(_onIndex),
       player.playbackEventStream.listen(_onEvent, onError: _onError),
@@ -367,6 +379,19 @@ class Playback extends BaseAudioHandler {
           Repeat.one => .none,
         });
     }
+  }
+
+  @override
+  Future<void> setSpeed(double speed) async {
+    final song = _queue.value.current?.item.song;
+    if (song == null || speedOf?.call(song) == null) usualSpeed = speed;
+    await _changeSpeed(speed);
+  }
+
+  Future<void> _changeSpeed(double speed) async {
+    _speed.value = speed;
+    if (!_loading.value) await _player?.setSpeed(speed);
+    _publish();
   }
 
   void _edit(PlayQueue<Playable> queue) {
@@ -600,6 +625,7 @@ class Playback extends BaseAudioHandler {
       final from = _jump ?? position;
       _jump = null;
       _busy = true;
+      if (native.speed != _speed.value) native.setSpeed(_speed.value).ignore();
       final request = native
           .setAudioSources(
             [part.source],
@@ -630,6 +656,7 @@ class Playback extends BaseAudioHandler {
       _resumeAt = null;
       _loading.value = false;
       _hush(false);
+      if (native.speed != _speed.value) native.setSpeed(_speed.value).ignore();
       if (!_wantPlay || native.playing) _publish();
       _setDuration(player.duration);
       _lineUp();
@@ -930,6 +957,8 @@ class Playback extends BaseAudioHandler {
         artUri: cover,
       ),
     );
+    final speed = speedOf?.call(song) ?? usualSpeed;
+    if (speed != _speed.value) _changeSpeed(speed).ignore();
     _positions.add(_position);
   }
 
@@ -991,6 +1020,7 @@ class Playback extends BaseAudioHandler {
         playing: playing,
         updatePosition: _position,
         bufferedPosition: _player?.bufferedPosition ?? Duration.zero,
+        speed: _speed.value,
         shuffleMode: queue.shuffled
             ? AudioServiceShuffleMode.all
             : AudioServiceShuffleMode.none,
