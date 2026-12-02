@@ -251,6 +251,31 @@ class Playback extends BaseAudioHandler {
     if (_loading.value) unawaited(pause());
   }
 
+  Future<void> playNext(Playable item) async => _queue.value.current == null
+      ? await playAll([item])
+      : _edit(_queue.value.playNext(item));
+
+  Future<void> addLast(Playable item) async => _queue.value.current == null
+      ? await playAll([item])
+      : _edit(_queue.value.addLast(item));
+
+  Future<void> removeEntry(int id) async {
+    final queue = _queue.value;
+    final left = queue.remove(id);
+    if (queue.current?.id != id) return _edit(left);
+    if (left.current == null) return stop();
+    await _open(left, autoplay: _wantPlay);
+  }
+
+  Future<void> moveEntry(int from, int to, {bool? added}) async =>
+      _edit(_queue.value.move(from, to, added: added));
+
+  Future<void> clearWaiting() async => _edit(_queue.value.clearWaiting());
+
+  Future<void> clearNext() async {
+    _edit(_queue.value.clearNext());
+  }
+
   Future<void> jumpTo(int id) => _go(_queue.value.jumpTo(id));
 
   /// Goes to a place in a song, which is added if it is not the current one.

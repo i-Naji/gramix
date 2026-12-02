@@ -36,6 +36,9 @@ void main() {
 
   String? title() => audio.mediaItem.value?.title;
   String? inQueue() => audio.playQueue.value.current?.item.song.title;
+  int id(String name) => audio.playQueue.value.entries
+      .firstWhere((e) => e.item.song.title == name)
+      .id;
 
   /// Asks the local server for the current song like a player would.
   Future<void> fetchCurrent() async {
@@ -216,9 +219,67 @@ void main() {
       await audio.play();
       expect(player.log.sublist(player.log.length - 2), ['seek 0 0', 'play']);
     });
+
+    test('a song that was not lined up in time still plays', () async {
+      await start('A');
+      final late = Completer<Duration?>();
+      player.loads.add(late);
+      unawaited(audio.addLast(shelf.song('B')));
+      player.emit(ProcessingState.completed);
+      late.complete(null);
+      await settle();
+      expect(title(), 'B');
+      expect(player.playing, isTrue);
+    });
   });
 
   group('editing the queue', () {
+    test('never touches the song that is playing', () async {
+      await start('ABCD');
+      player.log.clear();
+      await audio.playNext(shelf.song('X'));
+      await audio.addLast(shelf.song('Y'));
+      await audio.moveEntry(4, 2);
+      await audio.removeEntry(id('B'));
+      await settle();
+      expect(player.log.where((e) => !e.startsWith(RegExp('add|remove'))), []);
+      expect(title(), 'A');
+    });
+
+    test('songs added by hand stay when another list starts', () async {
+      await start('ABC');
+      await audio.addLast(shelf.song('X'));
+      await audio.addLast(shelf.song('Y'));
+      await audio.playAll(shelf.songs('KLM'), start: 1);
+      await settle();
+      expect(
+        [for (final e in audio.playQueue.value.entries) e.item.song.title],
+        ['K', 'L', 'X', 'Y', 'M'],
+      );
+      expect(player.names, ['L', 'X']);
+    });
+
+    test('play next replaces only what follows', () async {
+      await start('ABC');
+      player.log.clear();
+      await audio.playNext(shelf.song('X'));
+      await settle();
+      expect(player.log, ['remove 1-2', 'add X']);
+      expect(player.names, ['A', 'X']);
+      expect(shelf.last('B').closed, isTrue);
+    });
+
+    test('adding a second song leaves the lined up one alone', () async {
+      await start('ABC');
+      await audio.addLast(shelf.song('X'));
+      await settle();
+      expect(player.names, ['A', 'X']);
+      player.log.clear();
+      await audio.addLast(shelf.song('Y'));
+      await settle();
+      expect(player.log, isEmpty);
+    });
+
     test('repeat one lines up the same song again', () async {
       await start('AB');
       await audio.setRepeatMode(AudioServiceRepeatMode.one);
@@ -241,6 +302,20 @@ void main() {
         'C',
         audio.playQueue.value.upNext!.item.song.title,
       ]);
+    });
+
+    test('removing the current song plays the one after it', () async {
+      await start('ABC');
+      await audio.removeEntry(id('A'));
+      await settle();
+      expect(title(), 'B');
+      expect(player.playing, isTrue);
+    });
+
+    test('removing the only song stops', () async {
+      await start('A');
+      await audio.removeEntry(id('A'));
+      expect(title(), isNull);
     });
 
     test('a new list keeps repeat on', () async {
