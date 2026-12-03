@@ -11,6 +11,35 @@ final _family = switch (defaultTargetPlatform) {
 const _persian = ['Vazirmatn Arabic'];
 final _android = defaultTargetPlatform == TargetPlatform.android;
 
+/// Makes Roboto a little smaller, as it looks bigger than the iPhone font.
+class RobotoScaler extends TextScaler {
+  const RobotoScaler(this.phone);
+  final TextScaler phone;
+
+  @override
+  double scale(double size) =>
+      phone.scale(size <= 14 ? size : (size * .94).clamp(14, size).toDouble());
+
+  @override
+  // ignore: deprecated_member_use
+  double get textScaleFactor => phone.textScaleFactor;
+
+  @override
+  bool operator ==(Object other) =>
+      other is RobotoScaler && other.phone == phone;
+  @override
+  int get hashCode => Object.hash(RobotoScaler, phone);
+}
+
+Widget fitText(BuildContext context, Widget child) => _android
+    ? MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: RobotoScaler(MediaQuery.textScalerOf(context))),
+        child: child,
+      )
+    : child;
+
 SystemUiOverlayStyle statusBar(Brightness brightness) => SystemUiOverlayStyle(
   statusBarColor: Colors.transparent,
   statusBarBrightness: brightness,
