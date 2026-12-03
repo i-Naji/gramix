@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gramix/ui/core/look.dart';
+import 'package:gramix/ui/core/press.dart';
 
 /// The system font, and ours for Persian and Arabic.
 final _family = switch (defaultTargetPlatform) {
@@ -10,6 +11,18 @@ final _family = switch (defaultTargetPlatform) {
 };
 const _persian = ['Vazirmatn Arabic'];
 final _android = defaultTargetPlatform == TargetPlatform.android;
+
+/// Many Android phones have no extra bold.
+final heavy = _android ? FontWeight.w700 : FontWeight.w800;
+final firm = _android ? FontWeight.w500 : FontWeight.w700;
+
+double spacing(double size) => !_android
+    ? 0
+    : size > 20
+    ? -.3
+    : size > 13
+    ? .1
+    : .2;
 
 /// Makes Roboto a little smaller, as it looks bigger than the iPhone font.
 class RobotoScaler extends TextScaler {
@@ -56,6 +69,15 @@ final _letters = Typography.material2021(
   tall: Typography.tall2021.apply(letterSpacingFactor: 0),
 );
 
+TextStyle buttonText(double size) => TextStyle(
+  fontFamily: _family,
+  fontFamilyFallback: _persian,
+  fontSize: size,
+  height: 1.25,
+  letterSpacing: spacing(size),
+  fontWeight: _android ? FontWeight.w500 : FontWeight.w600,
+);
+
 ThemeData gramixTheme([Brightness brightness = Brightness.dark]) {
   final look = brightness == Brightness.dark ? Look.dark : Look.light;
   final scheme = ColorScheme.fromSeed(
@@ -69,11 +91,12 @@ ThemeData gramixTheme([Brightness brightness = Brightness.dark]) {
     surfaceContainerLow: look.panel,
     outlineVariant: look.line,
   );
+  final press = givesWay(look.text);
   final theme = ThemeData(
     splashFactory: NoSplash.splashFactory,
     highlightColor: look.text.withValues(alpha: .06),
     hoverColor: Colors.transparent,
-    textButtonTheme: TextButtonThemeData(),
+    textButtonTheme: TextButtonThemeData(style: press),
     brightness: brightness,
     typography: _letters,
     fontFamily: _family,
@@ -81,7 +104,9 @@ ThemeData gramixTheme([Brightness brightness = Brightness.dark]) {
     colorScheme: scheme,
     extensions: [look],
     scaffoldBackgroundColor: look.paper,
-    iconButtonTheme: IconButtonThemeData(),
+    iconButtonTheme: IconButtonThemeData(
+      style: press.merge(IconButton.styleFrom(foregroundColor: look.text)),
+    ),
     dividerTheme: DividerThemeData(color: look.line, thickness: 1, space: 1),
     appBarTheme: AppBarTheme(
       // The bar can be transparent, so set this by hand.
@@ -119,8 +144,29 @@ ThemeData gramixTheme([Brightness brightness = Brightness.dark]) {
               borderSide: BorderSide(color: look.edge),
             ),
     ),
-    outlinedButtonTheme: OutlinedButtonThemeData(),
-    filledButtonTheme: FilledButtonThemeData(),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: press.merge(
+        OutlinedButton.styleFrom(
+          side: BorderSide(color: look.line),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+        ),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: press.merge(
+        FilledButton.styleFrom(
+          backgroundColor: look.fill,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          minimumSize: const Size(0, 54),
+          textStyle: buttonText(16),
+        ),
+      ),
+    ),
   );
   return theme.copyWith(
     textTheme: theme.textTheme.apply(
