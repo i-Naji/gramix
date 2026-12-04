@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/isolate.dart' show DriftRemoteException;
 import 'package:drift/native.dart' show NativeDatabase, SqliteException;
+import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/song.dart';
 
 part 'library_db.g.dart';
@@ -34,6 +35,7 @@ class Songs extends Table {
   TextColumn get title => text()();
   TextColumn get artist => text()();
 
+  /// The artist as [artistKey] has it.
   TextColumn get who => text().withDefault(const Constant(''))();
   TextColumn get mime => text()();
   IntColumn get size => integer()();

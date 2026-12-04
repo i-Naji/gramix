@@ -432,6 +432,7 @@ class SongRow extends DataClass implements Insertable<SongRow> {
   final String title;
   final String artist;
 
+  /// The artist as [artistKey] has it.
   final String who;
   final String mime;
   final int size;

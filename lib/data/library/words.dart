@@ -76,6 +76,35 @@ String words(String text) {
   return out.toString().trim();
 }
 
+/// The line break makes `Blue` sort before `Blue Moon`.
+String foldedName(String title, String artist) =>
+    '${words(title)}\n${words(artist)}';
+
+/// The artist's name with only its letters. Empty for unknown artists.
+String artistKey(String artist) {
+  final name = words(artist);
+  final out = StringBuffer();
+  for (final rune in name.runes) {
+    if (rune < 0x80
+        ? rune >= 0x61 && rune <= 0x7a || rune >= 0x30 && rune <= 0x39
+        : _belongs[rune] ??= _inName.hasMatch(String.fromCharCode(rune))) {
+      out.writeCharCode(rune);
+    }
+  }
+  return switch (out.toString()) {
+    '' => name,
+    'unknown' || 'unknownartist' => '',
+    final letters => letters,
+  };
+}
+
+final _inName = RegExp(
+  r'(?![\u{fe00}-\u{fe0f}\u{20d0}-\u{20ff}])[\p{L}\p{N}\p{M}]',
+  unicode: true,
+);
+
+final _belongs = <int, bool>{};
+
 const _smallCaps = {
   'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g', //
   'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n',
