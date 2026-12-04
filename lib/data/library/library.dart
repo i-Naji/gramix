@@ -144,6 +144,21 @@ class Library {
   Stream<void> _changesOf(List<TableInfo> tables) =>
       db.tableUpdates(TableUpdateQuery.onAllTables(tables));
 
+  /// Which of these [messages] a local search finds.
+  Future<Set<int>> matching(
+    int chat,
+    String query,
+    Iterable<int> messages,
+  ) async {
+    final find = db.selectOnly(db.songs)
+      ..addColumns([db.songs.message])
+      ..where(
+        db.songs.message.isIn(messages) &
+            _matches(db.songs, query, Within(chat: chat)),
+      );
+    return {for (final row in await find.get()) row.read(db.songs.message)!};
+  }
+
   Stream<void> get changes => db.tableUpdates(
     TableUpdateQuery.onAllTables([
       db.songs,
