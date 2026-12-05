@@ -90,6 +90,21 @@ void main() {
     expect(chats.first.chat.kind, ChatKind.channel);
   });
 
+  test('liked songs stay liked when another copy is posted', () async {
+    await library.save([song(1, unique: 'a'), song(2)]);
+    await library.like(song(1, unique: 'a'), true);
+    await library.save([song(9, unique: 'a')]);
+    final liked = await library.page(within: const Within(liked: true));
+    expect(liked.map((s) => s.messageId), [9]);
+    expect(await library.likes().first, {'a'});
+    expect(
+      (await library.totals(within: const Within(liked: true)).first).songs,
+      1,
+    );
+    await library.like(song(9, unique: 'a'), false);
+    expect(await library.page(within: const Within(liked: true)), isEmpty);
+  });
+
   test('a shuffled page has every song once', () async {
     await library.save([for (var i = 0; i < 50; i++) song(i)]);
     final mixed = await library.page(shuffled: true, limit: 50);
@@ -148,6 +163,15 @@ void main() {
       ]);
       expect(await ids(SongOrder.artist), [6, 1, 5, 7, 2, 3, 4]);
     });
+
+    test('liked songs start with the last one you liked', () async {
+      await library.like(song(4), true, at: 10);
+      await library.like(song(1), true, at: 20);
+      expect(await ids(SongOrder.mine, within: const Within(liked: true)), [
+        1,
+        4,
+      ]);
+    });
   });
 
   Future<List<int>> all(
@@ -174,12 +198,53 @@ void main() {
   });
 
   group('a song from a chat that is not yours', () {
+    const far = Chat(-1000000000009, 'Far Radio', kind: ChatKind.channel);
+    final found = song(4, chat: far.id, title: 'Pine', unique: 'p');
+    Future<List<String>> liked() async => [
+      for (final s in await library.page(within: const Within(liked: true)))
+        s.title,
+    ];
+
+    test('of your own chats stays when you no longer like it', () async {
+      await library.save([song(1)], chats: const [Chat(1, 'Mine')]);
+      await library.like(song(1), true);
+      await library.like(song(1), false);
+      expect(await keys(), ['1:1']);
+    });
+
+    test('from a profile never takes the place of another', () async {
+      Song from(String file, [int message = 0]) =>
+          song(message, chat: 5, unique: file, title: file, date: 1);
+      await library.like(from('a'), true);
+      await library.like(from('a'), false);
+      await library.like(from('b'), true);
+      await library.like(from('a', -1), true);
+      expect(await liked(), unorderedEquals(['a', 'b']));
+    });
+
+    test('does not take the place of what its post has now', () async {
+      await library.save([song(1, unique: 'new', title: 'New')]);
+      await library.like(song(1, unique: 'old', title: 'Old'), true);
+      expect(await liked(), ['Old']);
+      expect([
+        for (final s in await library.page()) s.title,
+      ], unorderedEquals(['Old', 'New']));
+    });
+
     test('has a key of its own on a profile', () {
       final a = song(-1, chat: 5, unique: 'a'),
           b = song(-1, chat: 5, unique: 'b');
       expect(a.key, isNot(b.key));
       expect(a.key, song(0, chat: 5, unique: 'a').key);
       expect(song(-1, unique: '').key, isNot(song(-2, unique: '').key));
+    });
+
+    test('leaves your own copy in the lists when it goes', () async {
+      final mine = song(1, chat: 1, unique: 'p', title: 'Pine', date: 2);
+      await library.like(found, true);
+      await library.save([mine], chats: const [Chat(1, 'Mine')]);
+      await library.like(found, false);
+      expect([for (final s in await library.page()) s.key], [mine.key]);
     });
   });
 

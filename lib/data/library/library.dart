@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:drift/drift.dart';
 import 'package:gramix/data/library/calm.dart';
 import 'package:gramix/data/library/library_db.dart';
@@ -32,8 +33,16 @@ enum SongOrder {
 
 /// Which songs a list is about.
 class Within {
-  const Within({this.chat, this.playlist, this.folder});
+  const Within({
+    this.chat,
+    this.liked = false,
+    this.saved = false,
+    this.playlist,
+    this.folder,
+  });
   final int? chat, playlist, folder;
+
+  final bool liked, saved;
 }
 
 typedef Totals = ({int songs, Duration length});
@@ -83,6 +92,9 @@ class Library {
   /// Used in [Chats.older] for a chat you are not in.
   static const _stranger = -1;
 
+  /// Chats found on Telegram since the start.
+  final _met = <int, Chat>{};
+
   Future<void> describe(Chat chat) =>
       (db.update(db.chats)..where((c) => c.id.equals(chat.id))).write(
         ChatsCompanion(
@@ -91,6 +103,69 @@ class Library {
           photo: Value(chat.photo),
         ),
       );
+
+  /// Makes sure a liked song is stored with this very post.
+  Future<void> keep(Song song) => db.transaction(() async {
+    final file = song.uniqueId, from = song.chatId;
+    if (file.isEmpty || from == 0) return;
+    final find = db.select(db.songs)..where((s) => s.uniqueId.equals(file));
+    final here = await find.get();
+    if (here.any((s) => s.chat == from && s.message == song.messageId)) return;
+    final taken =
+        song.messageId <= 0 ||
+        (await _rowsOf(from, [song.messageId])).isNotEmpty;
+    if (taken && here.isNotEmpty) return;
+    final chat = _met[from] ?? Chat(from, '');
+    await db
+        .into(db.chats)
+        .insert(
+          ChatsCompanion.insert(
+            id: Value(from),
+            title: chat.title,
+            kind: Value(chat.kind),
+            photo: Value(chat.photo),
+            older: const Value(_stranger),
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+    var row = _row(song);
+    // The id may belong to another song by now.
+    if (taken) {
+      row = row.copyWith(message: Value(await _freeNumber(from)));
+    }
+    await db.into(db.songs).insertOnConflictUpdate(row);
+  });
+
+  /// Removes songs of strangers that are no longer used.
+  Future<void> _tidy() => db.transaction(() async {
+    const unwanted =
+        'chat IN (SELECT id FROM chats WHERE older = $_stranger) '
+        'AND $_unused';
+    final files = await db
+        .customSelect('SELECT DISTINCT unique_id FROM songs WHERE $unwanted')
+        .map((row) => row.read<String>('unique_id'))
+        .get();
+    if (files.isEmpty) return;
+    await db.customUpdate(
+      'DELETE FROM songs WHERE $unwanted',
+      updates: {db.songs},
+      updateKind: UpdateKind.delete,
+    );
+  });
+
+  static const _unused =
+      'unique_id NOT IN (SELECT file FROM likes) '
+      'AND unique_id NOT IN (SELECT file FROM playlist_songs) '
+      'AND unique_id NOT IN (SELECT file FROM downloads)';
+
+  /// A free negative id. Telegram never uses those.
+  Future<int> _freeNumber(int chat) async {
+    final lowest = db.songs.message.min();
+    final find = db.selectOnly(db.songs)
+      ..addColumns([lowest])
+      ..where(db.songs.chat.equals(chat));
+    return min(0, (await find.getSingle()).read(lowest) ?? 0) - 1;
+  }
 
   /// Songs after [after].
   Future<List<Song>> page({
@@ -148,6 +223,8 @@ class Library {
       _changesOf([
         db.songs,
         if (within.folder != null) db.folderChats,
+        if (within.liked) db.likes,
+        if (within.saved) db.downloads,
         if (within.playlist != null) db.playlistSongs,
       ]),
       () async {
@@ -237,6 +314,31 @@ class Library {
     return {for (final row in await find.get()) row.read(db.songs.message)!};
   }
 
+  int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  Future<void> like(Song song, bool on, {int? at}) => db.transaction(() async {
+    if (song.uniqueId.isEmpty) return;
+    if (on) {
+      await keep(song);
+      await db
+          .into(db.likes)
+          .insertOnConflictUpdate(
+            LikesCompanion.insert(file: song.uniqueId, date: at ?? _now),
+          );
+    } else {
+      await (db.delete(
+        db.likes,
+      )..where((l) => l.file.equals(song.uniqueId))).go();
+      await _tidy();
+    }
+  });
+
+  /// The liked files, by [Song.uniqueId].
+  Stream<Set<String>> likes() => db
+      .select(db.likes)
+      .watch()
+      .map((rows) => {for (final row in rows) row.file});
+
   /// Chats without a kind or photo.
   Future<List<int>> withoutDetails() async {
     final find = db.select(db.chats)
@@ -283,6 +385,16 @@ class Library {
         watchedTables: [db.folderChats],
       );
     }
+    if (within.liked) {
+      test &= s.uniqueId.isInQuery(
+        db.selectOnly(db.likes)..addColumns([db.likes.file]),
+      );
+    }
+    if (within.saved) {
+      test &= s.uniqueId.isInQuery(
+        db.selectOnly(db.downloads)..addColumns([db.downloads.file]),
+      );
+    }
     if (within.playlist case final playlist?) {
       test &= s.uniqueId.isInQuery(
         db.selectOnly(db.playlistSongs)
@@ -299,6 +411,10 @@ class Library {
     }
     return test;
   }
+
+  Future<List<SongRow>> _rowsOf(int chatId, List<int> messageIds) => (db.select(
+    db.songs,
+  )..where((s) => s.chat.equals(chatId) & s.message.isIn(messageIds))).get();
 
   SongsCompanion _row(Song song) => SongsCompanion.insert(
     chat: song.chatId,
