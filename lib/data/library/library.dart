@@ -341,7 +341,8 @@ class Library {
     for (final each in jsonDecode(found) as List) {
       if (each case [final String artist, final String who, final int songs]) {
         final names = all[who] ??= {};
-        names[artist] = (names[artist] ?? 0) + songs;
+        final name = withoutChannel(artist);
+        names[name] = (names[name] ?? 0) + songs;
       }
     }
     final artists = <ArtistSongs>[];

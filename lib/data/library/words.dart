@@ -82,7 +82,7 @@ String foldedName(String title, String artist) =>
 
 /// The artist's name with only its letters. Empty for unknown artists.
 String artistKey(String artist) {
-  final name = words(artist);
+  final name = words(withoutChannel(artist));
   final out = StringBuffer();
   for (final rune in name.runes) {
     if (rune < 0x80
@@ -104,6 +104,63 @@ final _inName = RegExp(
 );
 
 final _belongs = <int, bool>{};
+
+const _ends = ['.com', '.ir', '.net', '.org', '.me'];
+
+/// A quick check before the slow patterns.
+bool _mayHaveChannel(String name) {
+  if (name.contains('@')) return true;
+  if (!name.contains('.')) return false;
+  final small = name.toLowerCase();
+  return _ends.any(small.contains);
+}
+
+const _site =
+    r'(?:https?://)?(?:[A-Za-z0-9-]+\.)+(?:com|ir|net|org|me)(?:/[^\s\])}|]*)?';
+const _handle =
+    r'(?<![\p{L}\p{N}])(?:@[A-Za-z0-9_]{4,}(?:\.[A-Za-z]{2,3})?|(?<=[\s\[({<|])'
+    '$_site)';
+final _channelAtEnd = RegExp(
+  r'[\s\[({<|~•·:/_–-]*'
+  '$_handle'
+  r'[\s\])}>|~•·–-]*$',
+  unicode: true,
+  caseSensitive: false,
+);
+final _channelAtStart = RegExp(
+  r'^[\s\[({<|~•·]*'
+  '$_handle'
+  r'\s*[\])}>|~•·:–-][\s\])}>|~•·:–-]*',
+  unicode: true,
+  caseSensitive: false,
+);
+
+final _goesOn = RegExp(
+  r'(?:[&+,،]|\s(?:x|ft|feat|and|with|vs|و)\.?)\s*$',
+  caseSensitive: false,
+  unicode: true,
+);
+final _apart = RegExp(r'[\[({<|~•·:/–-]');
+final _letter = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+/// Removes a channel name: `Eminem [@some_channel]` becomes `Eminem`.
+String withoutChannel(String artist) {
+  final whole = artist.trim();
+  var name = whole;
+  while (_mayHaveChannel(name)) {
+    var less = name.replaceFirst(_channelAtEnd, '');
+    if (less.length == name.length) {
+      less = name.replaceFirst(_channelAtStart, '');
+    }
+    if (!less.contains(_letter)) return whole;
+    if (less.length == name.length) break;
+    // `Lil Nas X [@some_channel]`: the brackets have no part of the name.
+    final apart = name.contains(_apart, less.length);
+    if (!apart && name.startsWith(less) && _goesOn.hasMatch(less)) break;
+    name = less;
+  }
+  return name;
+}
 
 const _smallCaps = {
   'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g', //
