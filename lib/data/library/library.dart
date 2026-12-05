@@ -18,6 +18,8 @@ typedef ChatSongs = ({
   bool keepAll,
 });
 
+typedef Playlist = ({int id, String name, int songs, List<Song> covers});
+
 /// [mine] is the order of a playlist, or the last added first.
 enum SongOrder {
   mine,
@@ -43,6 +45,12 @@ class Within {
   final int? chat, playlist, folder;
 
   final bool liked, saved;
+
+  /// Lists the user fills by hand.
+  bool get isMine => liked || saved || playlist != null;
+
+  /// Whether songs from archived chats are included.
+  bool get _hasAll => isMine;
 }
 
 typedef Totals = ({int songs, Duration length});
@@ -94,6 +102,7 @@ class Library {
 
   /// Chats found on Telegram since the start.
   final _met = <int, Chat>{};
+  void meet(Chat chat) => _met[chat.id] = chat;
 
   Future<void> describe(Chat chat) =>
       (db.update(db.chats)..where((c) => c.id.equals(chat.id))).write(
@@ -314,6 +323,81 @@ class Library {
     return {for (final row in await find.get()) row.read(db.songs.message)!};
   }
 
+  Stream<List<Playlist>> playlists() => db
+      .customSelect(
+        'SELECT p.id AS list, p.name, s.* FROM playlists p LEFT JOIN ('
+        'SELECT s.*, i.playlist, COUNT(*) OVER (PARTITION BY i.playlist) '
+        'AS songs, ROW_NUMBER() OVER (PARTITION BY i.playlist '
+        'ORDER BY i.position) AS place FROM playlist_songs i '
+        'JOIN songs s ON s.unique_id = i.file AND ${_isNewest('s')}'
+        ') s ON s.playlist = p.id AND s.place <= 4 '
+        'ORDER BY p.id DESC, s.place',
+        readsFrom: {db.playlists, db.playlistSongs, db.songs},
+      )
+      .watch()
+      .map((rows) {
+        final lists = <int, Playlist>{};
+        for (final row in rows) {
+          final id = row.read<int>('list');
+          final list = lists[id] ??= (
+            id: id,
+            name: row.read<String>('name'),
+            songs: row.readNullable<int>('songs') ?? 0,
+            covers: [],
+          );
+          if (list.songs > 0) list.covers.add(_song(db.songs.map(row.data)));
+        }
+        return [...lists.values];
+      });
+
+  Future<int> addPlaylist(String name) =>
+      db.into(db.playlists).insert(PlaylistsCompanion.insert(name: name));
+
+  Future<void> renamePlaylist(int id, String name) =>
+      (db.update(db.playlists)..where((p) => p.id.equals(id))).write(
+        PlaylistsCompanion(name: Value(name)),
+      );
+
+  Future<void> deletePlaylist(int id) => db.transaction(() async {
+    await (db.delete(
+      db.playlistSongs,
+    )..where((s) => s.playlist.equals(id))).go();
+    await (db.delete(db.playlists)..where((p) => p.id.equals(id))).go();
+    await _tidy();
+  });
+
+  Future<void> addTo(int playlist, Song song) => db.transaction(() async {
+    if (song.uniqueId.isEmpty) return;
+    await keep(song);
+    // A song that is there already keeps its place.
+    await db.customInsert(
+      'INSERT OR IGNORE INTO playlist_songs (playlist, file, position) '
+      'SELECT ?1, ?2, COALESCE(MAX(position), 0) + 1 FROM playlist_songs '
+      'WHERE playlist = ?1',
+      variables: [Variable(playlist), Variable(song.uniqueId)],
+      updates: {db.playlistSongs},
+    );
+  });
+
+  /// Puts the songs of a playlist in the order of [files].
+  Future<void> arrange(int playlist, List<String> files) => db.batch((batch) {
+    for (final (i, file) in files.indexed) {
+      batch.update(
+        db.playlistSongs,
+        PlaylistSongsCompanion(position: Value(i + 1)),
+        where: (s) => s.playlist.equals(playlist) & s.file.equals(file),
+      );
+    }
+  });
+
+  Future<void> removeFrom(int playlist, Song song) async {
+    await (db.delete(db.playlistSongs)..where(
+          (s) => s.playlist.equals(playlist) & s.file.equals(song.uniqueId),
+        ))
+        .go();
+    await _tidy();
+  }
+
   int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   Future<void> like(Song song, bool on, {int? at}) => db.transaction(() async {
@@ -367,6 +451,7 @@ class Library {
   }) {
     var test = switch (within.chat) {
       final chat? => s.chat.equals(chat),
+      null when within._hasAll => _newest('songs'),
       // A partial index doesn't work with a variable.
       null => const CustomExpression<bool>('songs.listed = 1'),
     };
@@ -415,6 +500,16 @@ class Library {
   Future<List<SongRow>> _rowsOf(int chatId, List<int> messageIds) => (db.select(
     db.songs,
   )..where((s) => s.chat.equals(chatId) & s.message.isIn(messageIds))).get();
+
+  /// The newest copy of a file in any chat.
+  static String _isNewest(String table) =>
+      "($table.unique_id = '' OR NOT EXISTS ("
+      'SELECT 1 FROM songs newer WHERE newer.unique_id = $table.unique_id '
+      'AND (newer.date, newer.chat, newer.message) > '
+      '($table.date, $table.chat, $table.message)))';
+
+  Expression<bool> _newest(String table) =>
+      CustomExpression(_isNewest(table), watchedTables: [db.songs]);
 
   SongsCompanion _row(Song song) => SongsCompanion.insert(
     chat: song.chatId,

@@ -115,6 +115,26 @@ void main() {
     );
   });
 
+  test('playlists hold songs by file and forget them', () async {
+    await library.save([song(1, unique: 'a'), song(2, unique: 'b')]);
+    final id = await library.addPlaylist('Focus');
+    await library.addTo(id, song(1, unique: 'a'));
+    await library.addTo(id, song(1, unique: 'a'));
+    final list = (await library.playlists().first).single;
+    expect(
+      (list.name, list.songs, list.covers.single.messageId),
+      ('Focus', 1, 1),
+    );
+    final inside = await library.page(within: Within(playlist: id));
+    expect(inside.map((s) => s.messageId), [1]);
+    await library.removeFrom(id, song(1, unique: 'a'));
+    expect(await library.page(within: Within(playlist: id)), isEmpty);
+    await library.renamePlaylist(id, 'Deep focus');
+    expect((await library.playlists().first).single.name, 'Deep focus');
+    await library.deletePlaylist(id);
+    expect(await library.playlists().first, isEmpty);
+  });
+
   group('sorted', () {
     Fame fame(int views, int reactions) =>
         (views: views, reactions: reactions, emoji: '❤');
@@ -204,6 +224,20 @@ void main() {
       for (final s in await library.page(within: const Within(liked: true)))
         s.title,
     ];
+
+    test('goes again when you no longer want it', () async {
+      library.meet(far);
+      final list = await library.addPlaylist('Trip');
+      await library.like(found, true);
+      await library.addTo(list, found);
+      await library.like(found, false);
+      expect(await keys(), [found.key]);
+      await library.removeFrom(list, found);
+      expect(await keys(), isEmpty);
+      await library.addTo(list, found);
+      await library.deletePlaylist(list);
+      expect(await keys(), isEmpty);
+    });
 
     test('of your own chats stays when you no longer like it', () async {
       await library.save([song(1)], chats: const [Chat(1, 'Mine')]);
