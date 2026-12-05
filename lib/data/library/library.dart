@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:math';
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show compute, listEquals;
 import 'package:gramix/data/library/calm.dart';
 import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/library/words.dart';
@@ -17,6 +19,9 @@ typedef ChatSongs = ({
   Song latest,
   bool keepAll,
 });
+
+/// [words] has every spelling of the name, one in each line.
+typedef ArtistSongs = ({String name, int songs, String words});
 
 typedef Playlist = ({int id, String name, int songs, List<Song> covers});
 
@@ -39,12 +44,14 @@ class Within {
     this.chat,
     this.liked = false,
     this.saved = false,
+    this.artist,
     this.playlist,
     this.folder,
   });
   final int? chat, playlist, folder;
 
   final bool liked, saved;
+  final String? artist;
 
   /// Lists the user fills by hand.
   bool get isMine => liked || saved || playlist != null;
@@ -308,6 +315,56 @@ class Library {
     ),
   );
 
+  /// Artists by name, built on another isolate.
+  Stream<List<ArtistSongs>> artists() => steady(
+    _changesOf([db.songs]),
+    () async {
+      final row = await db
+          .customSelect(
+            'SELECT json_group_array(json_array(artist, who, songs)) AS found '
+            'FROM (SELECT artist, who, COUNT(*) AS songs '
+            'FROM songs INDEXED BY songs_artists '
+            "WHERE listed = 1 AND who <> '' GROUP BY artist, who)",
+          )
+          .getSingle();
+      final found = row.read<String>('found');
+      return found.length < 50000
+          ? _artistsFrom(found)
+          : compute(_artistsFrom, found);
+    },
+    same: listEquals,
+    rest: (all) => Duration(milliseconds: all.length > 5000 ? 10000 : 1500),
+  );
+
+  static List<ArtistSongs> _artistsFrom(String found) {
+    final all = <String, Map<String, int>>{};
+    for (final each in jsonDecode(found) as List) {
+      if (each case [final String artist, final String who, final int songs]) {
+        final names = all[who] ??= {};
+        names[artist] = (names[artist] ?? 0) + songs;
+      }
+    }
+    final artists = <ArtistSongs>[];
+    for (final MapEntry(key: who, value: names) in all.entries) {
+      var name = names.keys.first, songs = 0;
+      for (final MapEntry(:key, :value) in names.entries) {
+        songs += value;
+        if (value > names[name]!) name = key;
+      }
+      final spellings = {
+        words(name),
+        if (names.length > 1) ...names.keys.map(words),
+        who,
+      };
+      artists.add((name: name, songs: songs, words: spellings.join('\n')));
+    }
+    return artists..sort((a, b) => a.words.compareTo(b.words));
+  }
+
+  /// The song that gives an artist a picture.
+  Future<Song?> newestOf(String artist) async =>
+      (await page(within: Within(artist: artist), limit: 1)).firstOrNull;
+
   /// Which of these [messages] a local search finds.
   Future<Set<int>> matching(
     int chat,
@@ -479,6 +536,9 @@ class Library {
       test &= s.uniqueId.isInQuery(
         db.selectOnly(db.downloads)..addColumns([db.downloads.file]),
       );
+    }
+    if (within.artist case final artist?) {
+      test &= s.who.equals(artistKey(artist));
     }
     if (within.playlist case final playlist?) {
       test &= s.uniqueId.isInQuery(

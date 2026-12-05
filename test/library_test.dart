@@ -1,3 +1,5 @@
+import 'package:drift/drift.dart'
+    show ApplyInterceptor, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/library.dart';
@@ -5,6 +7,20 @@ import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/telegram/song.dart';
 
 import 'songs.dart';
+
+class _Slow extends QueryInterceptor {
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (statement.contains('COUNT(')) {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    return executor.runSelect(statement, args);
+  }
+}
 
 void main() {
   late Library library;
@@ -133,6 +149,95 @@ void main() {
     expect((await library.playlists().first).single.name, 'Deep focus');
     await library.deletePlaylist(id);
     expect(await library.playlists().first, isEmpty);
+  });
+
+  test('a long look at all songs ends while others are added', () async {
+    final slow = Library(
+      LibraryDb(NativeDatabase.memory().interceptWith(_Slow())),
+    );
+    addTearDown(slow.close);
+    await slow.save([song(0)], chats: const [Chat(1, 'Tapes')]);
+    final chats = <int>[], counts = <int>[], artists = <int>[];
+    final all = [
+      slow.chats().listen((now) => chats.add(now.single.songs)),
+      slow.count().listen(counts.add),
+      slow.artists().listen((now) => artists.add(now.length)),
+    ];
+    for (var i = 1; i < 30; i++) {
+      await slow.save([song(i, artist: 'Raha')]);
+      await Future<void>.delayed(const Duration(milliseconds: 8));
+    }
+    expect(chats, isNotEmpty);
+    expect(counts, isNotEmpty);
+    expect(artists, isNotEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(chats.last, 30);
+    expect(counts.last, 30);
+    for (final each in all) {
+      await each.cancel();
+    }
+  });
+
+  test('artists are counted once per song', () async {
+    await library.save([
+      song(1, unique: 'a', artist: 'Raha', date: 1),
+      song(2, unique: 'a', artist: 'Raha', date: 2),
+      song(3, unique: 'b', artist: 'Raha', date: 3),
+      song(4, unique: 'c', artist: 'Ava'),
+      song(5, unique: 'd', artist: ''),
+    ]);
+    final artists = await library.artists().first;
+    expect(
+      [for (final a in artists) (a.name, a.songs)],
+      [('Ava', 1), ('Raha', 2)],
+    );
+    expect((await library.newestOf('Raha'))?.messageId, 3);
+    expect(await library.newestOf('Nobody'), isNull);
+    final his = await library.page(within: const Within(artist: 'Raha'));
+    expect(his.map((s) => s.messageId), [3, 2]);
+  });
+
+  test('an artist is one, however the name is written', () async {
+    await library.save([
+      song(1, artist: 'EMINEM', date: 1),
+      song(2, artist: 'Eminem', date: 2),
+      song(3, artist: 'Eminem', date: 3),
+      song(4, artist: ' eminem ', date: 4),
+      song(5, artist: 'Eminem[@some_channel]', date: 5),
+      song(6, artist: 'Eminem & Dido', date: 6),
+      song(7, artist: 'علي', date: 7),
+      song(8, artist: 'علی', date: 8),
+      song(9, artist: 'علی', date: 9),
+      song(10, artist: '\u200f', date: 10),
+    ]);
+    final artists = await library.artists().first;
+    expect(
+      [for (final a in artists) (a.name, a.songs)],
+      [('Eminem', 5), ('Eminem & Dido', 1), ('علی', 3)],
+    );
+    for (final name in ['Eminem', 'eminem', 'EMINEM | @other_one']) {
+      final his = await library.page(within: Within(artist: name));
+      expect(his.map((s) => s.messageId), [5, 4, 3, 2, 1], reason: name);
+    }
+    expect((await library.newestOf('Eminem'))?.messageId, 5);
+  });
+
+  test('an artist is found by each way to write the name', () async {
+    await library.save([
+      song(1, artist: 'SamiLone'),
+      song(2, artist: 'SamiLone'),
+      song(3, artist: 'Sami Lone'),
+      song(4, artist: '<unknown>'),
+    ]);
+    final found = (await library.artists().first).single;
+    expect((found.name, found.songs), ('SamiLone', 3));
+    expect(found.words.split('\n'), ['samilone', 'sami lone']);
+  });
+
+  test('an artist is found without the signs in the name', () async {
+    await library.save([song(1, artist: 'AC/DC')]);
+    final found = (await library.artists().first).single;
+    expect(found.words.split('\n'), ['ac/dc', 'acdc']);
   });
 
   group('sorted', () {
