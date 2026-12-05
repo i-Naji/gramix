@@ -7,6 +7,16 @@ import 'package:gramix/data/telegram/song.dart';
 /// How far the indexer got. See [SyncState].
 typedef SyncPoint = ({String next, int since, int started, int synced});
 
+/// A chat with music in it. [fresh] counts the songs since a given time.
+typedef ChatSongs = ({
+  Chat chat,
+  int songs,
+  int fresh,
+  Duration length,
+  Song latest,
+  bool keepAll,
+});
+
 /// [mine] is the order of a playlist, or the last added first.
 enum SongOrder {
   mine,
@@ -69,6 +79,18 @@ class Library {
           );
     }
   });
+
+  /// Used in [Chats.older] for a chat you are not in.
+  static const _stranger = -1;
+
+  Future<void> describe(Chat chat) =>
+      (db.update(db.chats)..where((c) => c.id.equals(chat.id))).write(
+        ChatsCompanion(
+          title: Value(chat.title),
+          kind: Value(chat.kind),
+          photo: Value(chat.photo),
+        ),
+      );
 
   /// Songs after [after].
   Future<List<Song>> page({
@@ -144,6 +166,62 @@ class Library {
   Stream<void> _changesOf(List<TableInfo> tables) =>
       db.tableUpdates(TableUpdateQuery.onAllTables(tables));
 
+  /// Chats with music, the one with the newest song first.
+  Stream<List<ChatSongs>> chats({int since = 0}) => steady(
+    _changesOf([db.songs, db.chats]),
+    () async {
+      final rows = await db
+          .customSelect(
+            // With a single MAX, SQLite takes the other columns from that row.
+            'SELECT c.id AS chat_id, c.title AS chat_title, c.kind, c.photo, '
+            'c.keep_all, '
+            'CASE WHEN c.older IS NULL THEN n.songs '
+            'ELSE MAX(n.songs, COALESCE(c.total, 0)) END AS songs, n.seconds, n.fresh, s.* '
+            'FROM (SELECT chat, message, COUNT(*) AS songs, '
+            'SUM(duration) AS seconds, SUM(date > ?) AS fresh, '
+            'MAX(date) AS latest FROM songs GROUP BY chat) n '
+            'JOIN chats c ON c.id = n.chat '
+            'JOIN songs s ON s.chat = n.chat AND s.message = n.message '
+            'WHERE c.older IS NOT $_stranger '
+            'ORDER BY n.latest DESC, n.chat',
+            variables: [Variable(since)],
+          )
+          .get();
+      return [
+        for (final row in rows)
+          (
+            chat: Chat(
+              row.read<int>('chat_id'),
+              row.read<String>('chat_title'),
+              kind: ChatKind.values[row.read<int>('kind')],
+              photo: row.readNullable<Uint8List>('photo'),
+            ),
+            songs: row.read<int>('songs'),
+            fresh: row.read<int>('fresh'),
+            length: Duration(seconds: row.read<int>('seconds')),
+            latest: _song(db.songs.map(row.data)),
+            keepAll: row.read<bool>('keep_all'),
+          ),
+      ];
+    },
+    same: (a, b) => alike(
+      a,
+      b,
+      (a, b) =>
+          a.songs == b.songs &&
+          a.fresh == b.fresh &&
+          a.length == b.length &&
+          a.keepAll == b.keepAll &&
+          sameChat(a.chat, b.chat) &&
+          sameSong(a.latest, b.latest),
+    ),
+    rest: (all) => Duration(
+      milliseconds: all.fold(0, (sum, c) => sum + c.songs) > 100000
+          ? 2000
+          : 400,
+    ),
+  );
+
   /// Which of these [messages] a local search finds.
   Future<Set<int>> matching(
     int chat,
@@ -157,6 +235,13 @@ class Library {
             _matches(db.songs, query, Within(chat: chat)),
       );
     return {for (final row in await find.get()) row.read(db.songs.message)!};
+  }
+
+  /// Chats without a kind or photo.
+  Future<List<int>> withoutDetails() async {
+    final find = db.select(db.chats)
+      ..where((c) => c.kind.equalsValue(ChatKind.unknown));
+    return [for (final chat in await find.get()) chat.id];
   }
 
   Stream<void> get changes => db.tableUpdates(

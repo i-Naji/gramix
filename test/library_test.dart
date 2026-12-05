@@ -69,6 +69,27 @@ void main() {
     expect(await library.count(query: '100').first, 2);
   });
 
+  test('chats come with their songs, the newest first', () async {
+    await library.save(
+      [
+        song(1, date: 100),
+        song(2, date: 300, title: 'Newest'),
+        song(3, chat: 2, date: 200),
+      ],
+      chats: const [
+        Chat(1, 'Tapes', kind: ChatKind.channel),
+        Chat(2, 'Friends', kind: ChatKind.group),
+        Chat(3, 'No songs'),
+      ],
+    );
+    final chats = await library.chats(since: 150).first;
+    expect(chats.map((c) => c.chat.title), ['Tapes', 'Friends']);
+    expect((chats.first.songs, chats.first.fresh), (2, 1));
+    expect(chats.first.length, const Duration(seconds: 2));
+    expect(chats.first.latest.title, 'Newest');
+    expect(chats.first.chat.kind, ChatKind.channel);
+  });
+
   test('a shuffled page has every song once', () async {
     await library.save([for (var i = 0; i < 50; i++) song(i)]);
     final mixed = await library.page(shuffled: true, limit: 50);
@@ -160,5 +181,19 @@ void main() {
       expect(a.key, song(0, chat: 5, unique: 'a').key);
       expect(song(-1, unique: '').key, isNot(song(-2, unique: '').key));
     });
+  });
+
+  test('many changes at once reach the screen together', () async {
+    await library.save([song(1)], chats: const [Chat(1, 'Night Tapes')]);
+    final counts = <int>[];
+    final sub = library.chats().listen((c) => counts.add(c.single.songs));
+    for (var i = 2; i <= 21; i++) {
+      await library.save([song(i)]);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(counts.last, 21);
+    expect(counts.length, lessThan(5));
+    await sub.cancel();
   });
 }
