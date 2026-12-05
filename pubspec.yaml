@@ -17,6 +17,7 @@ dependencies:
   drift: ^2.35.4
 
 dev_dependencies:
+  fake_async: any
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
