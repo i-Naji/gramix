@@ -104,6 +104,9 @@ class Library {
     }
   });
 
+  Future<ChatRow?> _chatRow(int id) =>
+      (db.select(db.chats)..where((c) => c.id.equals(id))).getSingleOrNull();
+
   /// Used in [Chats.older] for a chat you are not in.
   static const _stranger = -1;
 
@@ -379,6 +382,46 @@ class Library {
             _matches(db.songs, query, Within(chat: chat)),
       );
     return {for (final row in await find.get()) row.read(db.songs.message)!};
+  }
+
+  Future<void> played(Song song, {int? at}) => db.transaction(() async {
+    if (song.uniqueId.isEmpty) return;
+    // An old song has to be stored to show up in the history.
+    final chat = await _chatRow(song.chatId);
+    // A song from a profile has no message.
+    if (chat != null && chat.older != _stranger && song.messageId > 0) {
+      final copy = db.select(db.songs)
+        ..where((s) => s.uniqueId.equals(song.uniqueId))
+        ..limit(1);
+      if (await copy.getSingleOrNull() == null) await keep(song);
+    }
+    await db
+        .into(db.plays)
+        .insertOnConflictUpdate(
+          PlaysCompanion.insert(file: song.uniqueId, at: at ?? _now),
+        );
+  });
+
+  Future<void> listened(Song song, {int? at}) async {
+    if (song.uniqueId.isEmpty) return;
+    await db
+        .into(db.listens)
+        .insert(ListensCompanion.insert(file: song.uniqueId, at: at ?? _now));
+  }
+
+  /// The songs played last, the latest first.
+  Stream<List<Song>> recent(int limit) {
+    final find = db.select(db.plays).join([crossJoin(db.songs)])
+      ..where(
+        db.plays.file.equalsExp(db.songs.uniqueId) &
+            db.songs.listed.equals(true),
+      )
+      ..orderBy([OrderingTerm.desc(db.plays.at)])
+      ..limit(limit);
+    return find
+        .watch()
+        .map((rows) => [for (final row in rows) _song(row.readTable(db.songs))])
+        .calm(sameSong);
   }
 
   Stream<List<Playlist>> playlists() => db

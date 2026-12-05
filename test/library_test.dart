@@ -131,6 +131,28 @@ void main() {
     );
   });
 
+  test('a song from the profile of a friend stays out of your chat', () async {
+    const friend = Chat(77, 'Sara', kind: ChatKind.person);
+    await library.save([], chats: const [friend]);
+    await library.played(song(0, chat: 77));
+    expect(await library.chats().first, isEmpty);
+    await library.played(song(3, chat: 77));
+    expect((await library.chats().first).single.chat.id, 77);
+  });
+
+  test('played songs come back, the last one first', () async {
+    await library.save([
+      song(1, unique: 'a'),
+      song(2, unique: 'b'),
+      song(3, unique: 'c'),
+    ]);
+    await library.played(song(1, unique: 'a'), at: 10);
+    await library.played(song(2, unique: 'b'), at: 20);
+    await library.played(song(1, unique: 'a'), at: 30);
+    final recent = await library.recent(5).first;
+    expect(recent.map((s) => s.messageId), [1, 2]);
+  });
+
   test('playlists hold songs by file and forget them', () async {
     await library.save([song(1, unique: 'a'), song(2, unique: 'b')]);
     final id = await library.addPlaylist('Focus');
@@ -312,6 +334,29 @@ void main() {
       last = page.last;
     }
   }
+
+  test('every order gives every song once', () async {
+    final songs = [
+      for (var i = 1; i <= 40; i++)
+        song(
+          i,
+          date: i ~/ 4,
+          title: "It's ${i % 5}",
+          artist: const ['', "O'Neil", "o'neil", 'Raha'][i % 4],
+          duration: i % 3,
+          fame: (views: i % 6, reactions: i % 2, emoji: ''),
+        ),
+    ];
+    await library.save(songs);
+    for (final song in songs.take(9)) {
+      await library.listened(song);
+    }
+    for (final order in SongOrder.values) {
+      final seen = await all(order);
+      expect(seen, hasLength(40), reason: order.name);
+      expect(seen.toSet(), hasLength(40), reason: order.name);
+    }
+  });
 
   test('titles are sorted before artists', () async {
     await library.save([
