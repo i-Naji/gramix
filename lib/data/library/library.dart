@@ -89,6 +89,7 @@ class Library {
           for (final song in songs) _row(song),
         ]);
     });
+    await _relist({for (final song in songs) song.uniqueId});
     if (point != null) {
       await db
           .into(db.syncState)
@@ -153,6 +154,7 @@ class Library {
       row = row.copyWith(message: Value(await _freeNumber(from)));
     }
     await db.into(db.songs).insertOnConflictUpdate(row);
+    await _relist({file});
   });
 
   /// Removes songs of strangers that are no longer used.
@@ -170,6 +172,7 @@ class Library {
       updates: {db.songs},
       updateKind: UpdateKind.delete,
     );
+    await _relist({...files});
   });
 
   static const _unused =
@@ -368,6 +371,51 @@ class Library {
   /// The song that gives an artist a picture.
   Future<Song?> newestOf(String artist) async =>
       (await page(within: Within(artist: artist), limit: 1)).firstOrNull;
+
+  /// The chats a song was posted in, with the newest post of each.
+  Future<List<({Chat chat, Song song})>> copies(String file) async {
+    if (file.isEmpty) return const [];
+    final find =
+        db.select(db.songs).join([
+            innerJoin(db.chats, db.chats.id.equalsExp(db.songs.chat)),
+          ])
+          ..where(db.songs.uniqueId.equals(file))
+          ..orderBy([
+            OrderingTerm.desc(db.songs.date),
+            OrderingTerm.desc(db.songs.message),
+          ]);
+    final seen = <int>{};
+    return [
+      for (final row in await find.get())
+        if (seen.add(row.readTable(db.chats).id))
+          (
+            chat: _chat(row.readTable(db.chats)),
+            song: _song(row.readTable(db.songs)),
+          ),
+    ];
+  }
+
+  /// How many chats each file is in, if more than one.
+  Future<Map<String, int>> chatCounts(Iterable<String> files) async {
+    final count = db.songs.chat.count(distinct: true);
+    final find =
+        db.selectOnly(db.songs).join([
+            innerJoin(
+              db.chats,
+              db.chats.id.equalsExp(db.songs.chat),
+              useColumns: false,
+            ),
+          ])
+          ..addColumns([db.songs.uniqueId, count])
+          ..where(
+            db.songs.uniqueId.isIn(files) & db.songs.uniqueId.equals('').not(),
+          )
+          ..groupBy([db.songs.uniqueId], having: count.isBiggerThanValue(1));
+    return {
+      for (final row in await find.get())
+        row.read(db.songs.uniqueId)!: row.read(count)!,
+    };
+  }
 
   /// Which of these [messages] a local search finds.
   Future<Set<int>> matching(
@@ -605,6 +653,31 @@ class Library {
     db.songs,
   )..where((s) => s.chat.equals(chatId) & s.message.isIn(messageIds))).get();
 
+  /// SQLite allows only so many variables in a query.
+  static Iterable<List<String>> _parts(Iterable<String> files) sync* {
+    final all = [...files];
+    for (var at = 0; at < all.length; at += 10000) {
+      yield all.sublist(at, min(at + 10000, all.length));
+    }
+  }
+
+  /// Picks the listed copy of each file again.
+  Future<void> _relist(Set<String> files) async {
+    for (final some in _parts(files)) {
+      await _setListed(
+        'unique_id IN (${List.filled(some.length, '?').join(', ')})',
+        [for (final file in some) Variable(file)],
+      );
+    }
+  }
+
+  Future<void> _setListed(String test, [List<Variable> values = const []]) =>
+      db.customUpdate(
+        '$relist WHERE $test',
+        variables: values,
+        updates: {db.songs},
+      );
+
   /// The newest copy of a file in any chat.
   static String _isNewest(String table) =>
       "($table.unique_id = '' OR NOT EXISTS ("
@@ -634,6 +707,9 @@ class Library {
     reactions: Value(song.fame.reactions),
     emoji: Value(song.fame.emoji),
   );
+
+  Chat _chat(ChatRow row) =>
+      Chat(row.id, row.title, kind: row.kind, photo: row.photo);
 
   Song _song(SongRow row) => Song(
     chatId: row.chat,

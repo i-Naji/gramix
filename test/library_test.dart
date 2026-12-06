@@ -262,6 +262,24 @@ void main() {
     expect(found.words.split('\n'), ['ac/dc', 'acdc']);
   });
 
+  test('a song knows every chat it was posted in', () async {
+    await library.save(
+      [
+        song(1, unique: 'a', date: 10),
+        song(2, chat: 2, unique: 'a', date: 30),
+        song(3, chat: 2, unique: 'a', date: 20),
+        song(4, chat: 2, unique: 'b'),
+      ],
+      chats: const [Chat(1, 'Tapes'), Chat(2, 'Friends')],
+    );
+    final copies = await library.copies('a');
+    expect(
+      [for (final c in copies) (c.chat.title, c.song.messageId)],
+      [('Friends', 2), ('Tapes', 1)],
+    );
+    expect(await library.chatCounts({'a', 'b', ''}), {'a': 2});
+  });
+
   group('sorted', () {
     Fame fame(int views, int reactions) =>
         (views: views, reactions: reactions, emoji: '❤');
@@ -394,6 +412,15 @@ void main() {
       await library.like(song(1), true);
       await library.like(song(1), false);
       expect(await keys(), ['1:1']);
+    });
+
+    test('gets the name of its chat later, if it was not known', () async {
+      await library.like(found, true);
+      expect(await library.withoutDetails(), [far.id]);
+      await library.describe(far);
+      expect((await library.copies('p')).single.chat.title, 'Far Radio');
+      expect(await library.withoutDetails(), isEmpty);
+      expect(await library.chats().first, isEmpty);
     });
 
     test('from a profile never takes the place of another', () async {
