@@ -1,0 +1,57 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/session.dart';
+
+/// The settings that differ from the defaults, by name.
+final settingsProvider = NotifierProvider<Settings, Map<String, Object?>>(
+  Settings.new,
+);
+
+class Settings extends Notifier<Map<String, Object?>> {
+  Future<bool> _saving = Future.value(true);
+  late Future<void> _loaded;
+
+  Future<void> get loaded => _loaded;
+
+  Future<File> _file() async =>
+      File('${(await ref.read(foldersProvider)()).data}/settings.json');
+
+  @override
+  Map<String, Object?> build() {
+    _loaded = _load();
+    return const {};
+  }
+
+  Future<void> _load() async {
+    try {
+      final text = await (await _file()).readAsString();
+      final saved = (jsonDecode(text) as Map).cast<String, Object?>();
+      if (ref.mounted) state = {...saved, ...state};
+    } catch (_) {
+      // Nothing was changed yet.
+    }
+  }
+
+  Future<bool> _save() async {
+    await _loaded;
+    try {
+      final file = await _file();
+      await file.parent.create(recursive: true);
+      final part = File('${file.path}.part');
+      await part.writeAsString(jsonEncode(state), flush: true);
+      await part.rename(file.path);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> set(String name, Object? value) {
+    state = {...state, name: value};
+    return _later();
+  }
+
+  Future<bool> _later() => _saving = _saving.then((_) => _save());
+}
