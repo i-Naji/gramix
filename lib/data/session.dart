@@ -116,8 +116,30 @@ class SessionController extends Notifier<SessionState> {
       old?.changed = null;
       unawaited(old?.close());
     });
-    return const SessionState();
+    unawaited(_restore());
+    return const SessionState(busy: true);
   }
+
+  Future<void> _restore() async {
+    ProxySettings? proxy;
+    String? issue;
+    try {
+      proxy = await _savedProxy();
+    } on Problem catch (error) {
+      issue = error.message;
+    }
+    if (!ref.mounted) return;
+    state = SessionState(proxy: proxy, issue: issue);
+    if (issue != null) return;
+    try {
+      _halfway = await _store.read(key: 'halfway') != null;
+    } catch (_) {}
+    if (!ref.mounted) return;
+    if (_halfway || proxy != null) return _resume();
+  }
+
+  static const _shut =
+      'Your songs could not be opened. This phone may have no space left.';
 
   /// Whether a sign in still waits for its code or password.
   bool _halfway = false;
@@ -140,6 +162,21 @@ class SessionController extends Notifier<SessionState> {
               : _store.delete(key: 'halfway'),
         )
         .then((_) {}, onError: (Object _) {});
+  }
+
+  /// Connects a known account in the background.
+  Future<void> _resume() async {
+    final attempt = _attempt;
+    try {
+      await _connect();
+      if (ref.mounted && state.issue == _shut) {
+        state = state.copyWith(issue: () => null);
+      }
+    } catch (error) {
+      if (attempt == _attempt && ref.mounted) {
+        state = state.copyWith(issue: () => describe(error));
+      }
+    }
   }
 
   /// Runs one request at a time and keeps its error in [SessionState.issue].
