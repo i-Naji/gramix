@@ -1,7 +1,66 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gramix/data/telegram/proxy.dart';
+import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/playback/playback.dart';
 import 'package:path_provider/path_provider.dart';
+
+enum SessionStage {
+  restoring,
+  signedOut,
+
+  /// Signed in, but without a client.
+  offline,
+  connecting,
+  signingIn,
+  ready,
+}
+
+class SessionState {
+  const SessionState({
+    this.stage = SessionStage.restoring,
+    this.busy = false,
+    this.proxy,
+    this.authorization = const {},
+    this.connection = '',
+    this.issue,
+  });
+  final SessionStage stage;
+  final bool busy;
+
+  final ProxySettings? proxy;
+
+  final Json authorization;
+  final String connection;
+  final String? issue;
+
+  String get step => authorization['@type'] as String? ?? '';
+
+  SessionState copyWith({
+    SessionStage? stage,
+    bool? busy,
+    ProxySettings? Function()? proxy,
+    Json? authorization,
+    String? connection,
+    String? Function()? issue,
+  }) => SessionState(
+    stage: stage ?? this.stage,
+    busy: busy ?? this.busy,
+    proxy: proxy == null ? this.proxy : proxy(),
+    authorization: authorization ?? this.authorization,
+    connection: connection ?? this.connection,
+    issue: issue == null ? this.issue : issue(),
+  );
+}
+
+final credentialsProvider = Provider<({String id, String hash})>(
+  (_) => (
+    id: const String.fromEnvironment('API_ID'),
+    hash: const String.fromEnvironment('API_HASH'),
+  ),
+);
 
 final foldersProvider =
     Provider<Future<({String data, String cache})> Function()>(
@@ -11,3 +70,280 @@ final foldersProvider =
             cache: (await getApplicationCacheDirectory()).path,
           ),
     );
+
+final telegramOpenerProvider = Provider<Future<TelegramClient> Function()>(
+  (_) => Telegram.open,
+);
+
+final sessionProvider = NotifierProvider<SessionController, SessionState>(
+  SessionController.new,
+);
+
+/// A readable text for anything a request can throw.
+String describe(Object error) => switch (error) {
+  Problem(:final message) => message,
+  TimeoutException() => 'Timed out. Check your connection and try again.',
+  _ => 'The request failed. Check your connection and try again.',
+};
+
+class SessionController extends Notifier<SessionState> {
+  /// By default Android deletes everything when it can't read one value.
+  static const _store = FlutterSecureStorage(
+    aOptions: AndroidOptions(resetOnError: false),
+  );
+  TelegramClient? _client;
+
+  /// Grows on every disconnect, so a slow connect can tell it was cancelled.
+  int _attempt = 0;
+
+  /// Grows with every [run].
+  int _run = 0;
+
+  Future<void>? _running;
+
+  bool _cancelling = false;
+  Future<void>? _connecting;
+
+  late final Future<({String data, String cache})> _folders = ref.read(
+    foldersProvider,
+  )();
+
+  @override
+  SessionState build() {
+    ref.onDispose(() {
+      final old = _client;
+      _client = null;
+      old?.changed = null;
+      unawaited(old?.close());
+    });
+    return const SessionState();
+  }
+
+  /// Whether a sign in still waits for its code or password.
+  bool _halfway = false;
+  Future<void> _noting = Future.value();
+
+  void _noteStep() {
+    final now =
+        state.stage == SessionStage.signingIn &&
+        !const {
+          '',
+          'authorizationStateWaitTdlibParameters',
+          'authorizationStateWaitPhoneNumber',
+        }.contains(state.step);
+    if (now == _halfway) return;
+    _halfway = now;
+    _noting = _noting
+        .then(
+          (_) => now
+              ? _store.write(key: 'halfway', value: '1')
+              : _store.delete(key: 'halfway'),
+        )
+        .then((_) {}, onError: (Object _) {});
+  }
+
+  /// Runs one request at a time and keeps its error in [SessionState.issue].
+  Future<bool> run(
+    Future<void> Function() task, {
+    bool now = false,
+    bool over = false,
+  }) async {
+    if (over && state.busy) await cancel();
+    if (!ref.mounted || state.busy) return false;
+    final done = Completer<void>();
+    _running = done.future;
+    try {
+      return await _do(task, now: now);
+    } finally {
+      done.complete();
+    }
+  }
+
+  Future<void> cancel() async {
+    final running = _running;
+    if (running == null || !state.busy) return;
+    _cancelling = true;
+    try {
+      await _letGo();
+      await running;
+    } finally {
+      _cancelling = false;
+    }
+  }
+
+  Future<bool> _do(Future<void> Function() task, {required bool now}) async {
+    final mine = ++_run;
+    final attempt = _attempt;
+    state = state.copyWith(busy: true, issue: () => null);
+    String? issue;
+    var dropped = false;
+    try {
+      if (!now) {
+        if (!ref.mounted) return false;
+        dropped = attempt != _attempt;
+      }
+      if (!dropped) await task();
+    } catch (error) {
+      issue = error is TimeoutException && state.proxy == null
+          ? 'Telegram stopped answering. Try again, or add a proxy.'
+          : describe(error);
+    }
+    if (!ref.mounted || mine != _run) return false;
+    if (attempt != _attempt && !state.busy) return false;
+    final gone = dropped || _cancelling;
+    state = state.copyWith(busy: false, issue: () => gone ? null : issue);
+    return !gone && issue == null;
+  }
+
+  Future<bool> connect() => run(() async {
+    await _connect();
+  });
+
+  Future<void> _letGo() async {
+    final opening = _client == null ? _connecting : null;
+    if (_client != null || opening != null) await _close();
+    await opening?.then((_) {}, onError: (Object _) {});
+  }
+
+  Future<bool> send(Json request) => run(() async {
+    final client = _client;
+    if (client == null) throw const Problem('Connect to Telegram first.');
+    await client.call(request);
+  });
+
+  Future<void> disconnect() async {
+    final run = _run;
+    try {
+      await _close();
+    } finally {
+      if (ref.mounted && run == _run) {
+        state = state.copyWith(busy: false, issue: () => null);
+      }
+    }
+  }
+
+  /// Calls during a connect share it.
+  Future<void> _connect() {
+    if (_connecting case final running?) return running;
+    late final Future<void> mine;
+    mine = _open().whenComplete(() {
+      if (identical(_connecting, mine)) _connecting = null;
+    });
+    return _connecting = mine;
+  }
+
+  Future<void> _open() async {
+    if (_cancelling || _client != null) return;
+    final attempt = _attempt;
+    bool stale() => attempt != _attempt || !ref.mounted;
+    final (:id, :hash) = ref.read(credentialsProvider);
+    final apiId = int.tryParse(id);
+    if (apiId == null ||
+        apiId < 1 ||
+        apiId > 2147483647 ||
+        !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(hash)) {
+      throw const Problem(
+        'This build has no Telegram API ID and hash. The README says how to add them.',
+      );
+    }
+    final proxy = state.proxy ?? await _savedProxy();
+    if (stale()) return;
+    state = state.copyWith(stage: SessionStage.connecting);
+    TelegramClient? client;
+    try {
+      final folders = await _folders;
+      var key = await _store.read(key: 'key');
+      if (key == null) {
+        key = newKey();
+        await _store.write(key: 'key', value: key);
+      }
+      if (stale()) return;
+      client = await ref.read(telegramOpenerProvider)();
+      if (stale()) return await client.close();
+      _client = client;
+      client.changed = _update;
+      await client.connect(
+        apiId: apiId,
+        hash: hash,
+        key: key,
+        directory: folders.data,
+        cache: folders.cache,
+        proxy: proxy?.parameters,
+        wait: true,
+      );
+      if (stale()) return;
+      state = state.copyWith(
+        proxy: () => proxy,
+        stage: _stageOf(client),
+        authorization: client.authorization,
+        connection: client.connection,
+      );
+      _noteStep();
+    } catch (error) {
+      if (stale()) return;
+      _client = null;
+      state = state.copyWith(stage: SessionStage.signedOut);
+      try {
+        await client?.close();
+      } on TimeoutException {
+        // It closes by itself. The first error is the one to show.
+      }
+      rethrow;
+    }
+  }
+
+  /// An unreadable proxy throws, because going without would show the IP.
+  Future<ProxySettings?> _savedProxy() async {
+    try {
+      final saved = await _store.read(key: 'proxy');
+      if (saved == null || saved.isEmpty) return null;
+      return ProxySettings.parse(saved);
+    } catch (_) {
+      throw const Problem('The saved proxy could not be read. Add it again.');
+    }
+  }
+
+  SessionStage _stageOf(TelegramClient client) =>
+      client.state == 'authorizationStateReady'
+      ? SessionStage.ready
+      : SessionStage.signingIn;
+
+  void _update() {
+    final client = _client;
+    if (client == null || !ref.mounted) return;
+    // Updates during connect only matter once the connection has been checked.
+    if (state.stage == SessionStage.connecting) return;
+    if (client.state == 'authorizationStateClosed') {
+      return;
+    }
+    final moved = !identical(client.authorization, state.authorization);
+    state = state.copyWith(
+      stage: _stageOf(client),
+      authorization: client.authorization,
+      connection: client.connection,
+      issue: moved ? () => null : null,
+    );
+    _noteStep();
+  }
+
+  /// Closes Telegram.
+  Future<void> _close() async {
+    _attempt++;
+    final client = _client;
+    // The app can go away while we wait, and ref with it.
+    final audio = ref.read(playbackProvider);
+    _client = null;
+    _connecting = null;
+    client?.changed = null;
+    state = SessionState(busy: state.busy, proxy: state.proxy);
+    try {
+      await audio.park();
+    } finally {
+      try {
+        await client?.close();
+      } on TimeoutException {
+        // It closes by itself.
+      }
+    }
+  }
+}
