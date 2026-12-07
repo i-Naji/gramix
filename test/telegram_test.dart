@@ -306,6 +306,34 @@ void main() {
     expect(asked['filter'], {'@type': 'searchMessagesFilterAudio'});
   });
 
+  test('a check for official apps is declined at once', () async {
+    for (final type in [
+      'updateApplicationVerificationRequired',
+      'updateApplicationRecaptchaVerificationRequired',
+    ]) {
+      expect(Telegram.wanted, contains(type));
+      expect(declineCheck({'@type': type, 'verification_id': 7}), {
+        '@type': 'setApplicationVerificationToken',
+        'verification_id': 7,
+        'token': '',
+      });
+    }
+    expect(declineCheck({'@type': 'updateFile'}), isNull);
+    await expectLater(
+      checked(
+        (_) async => {
+          '@type': 'error',
+          'code': 400,
+          'message': 'VERIFICATION_FAILED',
+        },
+        {'@type': 'setAuthenticationPhoneNumber'},
+      ),
+      throwsA(
+        isA<Problem>().having((e) => e.message, 'text', contains('QR code')),
+      ),
+    );
+  });
+
   test('a known account goes online without waiting for an answer', () async {
     final log = <String>[];
     final ping = await startRoute(

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+
+import 'package:tdlib/td_raw.dart' as td;
 
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/request.dart';
@@ -79,6 +82,46 @@ Future<int> pingRoute(Invoke call, Json? proxy) async {
 
 typedef AudioPage = ({List<Song> songs, String next});
 
+abstract interface class TelegramClient {
+  Json get authorization;
+  String get state;
+  String get connection;
+  set changed(void Function()? listener);
+
+  /// Opens the account. Gives the ping, or null when told not to [wait].
+  Future<int?> connect({
+    required int apiId,
+    required String hash,
+    required String key,
+    required String directory,
+    required String cache,
+    required Json? proxy,
+    bool wait = true,
+  });
+  Future<int> ping(Json? proxy);
+  Future<Json> call(Json request);
+
+  Stream<Json> fileUpdates(int fileId);
+
+  /// Audio messages from all chats, newest first, back to [minDate].
+  Future<AudioPage> audio({String offset = '', int minDate = 0});
+
+  /// One page of a chat's audio, newest first. See [chatAudioPage].
+  Future<ChatAudioPage> chatAudio(
+    int chatId, {
+    int from = 0,
+    bool newer = false,
+    String query = '',
+  });
+
+  /// Null for a secret chat.
+  Future<Chat?> chat(int chatId);
+
+  Future<void> logout();
+
+  Future<void> close();
+}
+
 /// Declines Telegram's check for official apps, or requests would hang.
 Json? declineCheck(Json event) => switch (event['@type']) {
   'updateApplicationVerificationRequired' ||
@@ -89,6 +132,135 @@ Json? declineCheck(Json event) => switch (event['@type']) {
   },
   _ => null,
 };
+
+class Telegram implements TelegramClient {
+  /// Updates we need. All others are dropped before they are decoded.
+  static const wanted = {
+    'updateFile',
+    'updateApplicationVerificationRequired',
+    'updateApplicationRecaptchaVerificationRequired',
+  };
+
+  Telegram._(this.client);
+  final td.TdClient client;
+  StreamSubscription<Json>? _updates;
+  final _files = StreamController<Json>.broadcast();
+  @override
+  Json authorization = {};
+  @override
+  String get state => authorization['@type'] as String? ?? '';
+  @override
+  String connection = '';
+  @override
+  void Function()? changed;
+
+  static Future<Telegram> open({
+    Duration patience = const Duration(seconds: 20),
+  }) async {
+    final engine = await td.Tdlib.start(logVerbosityLevel: 0);
+    // Two clients can't share a folder, and the last one may be slow.
+    final wait = Stopwatch()..start();
+    while (engine.clients.isNotEmpty) {
+      final left = patience - wait.elapsed;
+      await engine.clients.first.done.timeout(
+        left.isNegative ? Duration.zero : left,
+        onTimeout: () => throw const Problem(
+          'The last connection is still closing. Try again in a moment.',
+        ),
+      );
+    }
+    engine.setUpdateFilter(wanted);
+    final tg = Telegram._(engine.createClient());
+    tg._updates = tg.client.raw.updates.listen((event) {
+      if (event['@type'] == 'updateAuthorizationState') {
+        tg.authorization = event['authorization_state'] as Json;
+        tg.changed?.call();
+      } else if (event['@type'] == 'updateConnectionState') {
+        tg.connection = event['state']['@type'] as String;
+        tg.changed?.call();
+      } else if (event['@type'] == 'updateFile') {
+        tg._files.add(event['file'] as Json);
+      }
+    });
+    return tg;
+  }
+
+  @override
+  Future<Json> call(Json request) => checked(client.raw.invoke, request);
+  @override
+  Stream<Json> fileUpdates(int fileId) =>
+      _files.stream.where((file) => file['id'] == fileId);
+  @override
+  Future<int> ping(Json? proxy) => pingRoute(call, proxy);
+  @override
+  Future<int?> connect({
+    required int apiId,
+    required String hash,
+    required String key,
+    required String directory,
+    required String cache,
+    required Json? proxy,
+    bool wait = true,
+  }) async {
+    final ms = await startRoute(call, proxy, {
+      '@type': 'setTdlibParameters',
+      'database_directory': '$directory/session',
+      'files_directory': '$cache/media',
+      'database_encryption_key': key,
+      'use_file_database': true,
+      'use_chat_info_database': true,
+      'use_message_database': false,
+      'use_secret_chats': false,
+      'api_id': apiId,
+      'api_hash': hash,
+      'system_language_code': 'en',
+      'device_model': Platform.isIOS ? 'iPhone' : 'Android',
+      'application_version': '0.1.0',
+    }, wait: wait);
+    authorization = await call({'@type': 'getAuthorizationState'});
+    return ms;
+  }
+
+  @override
+  Future<void> close() async {
+    changed = null;
+    await _updates?.cancel();
+    await _files.close();
+    await client.close().timeout(const Duration(seconds: 12));
+  }
+
+  @override
+  Future<void> logout() async {
+    await call({'@type': 'logOut'});
+    await client.done.timeout(const Duration(seconds: 15));
+  }
+
+  @override
+  Future<AudioPage> audio({String offset = '', int minDate = 0}) =>
+      audioPage(call, offset: offset, minDate: minDate);
+
+  @override
+  Future<ChatAudioPage> chatAudio(
+    int chatId, {
+    int from = 0,
+    bool newer = false,
+    String query = '',
+  }) => chatAudioPage(call, chatId, from: from, newer: newer, query: query);
+
+  Future<int>? _me;
+
+  @override
+  Future<Chat?> chat(int chatId) async {
+    final chat = await call({'@type': 'getChat', 'chat_id': chatId});
+    final me = _me ??= call({'@type': 'getMe'}).then((me) => me['id'] as int);
+    try {
+      return chatFrom(chat, me: await me);
+    } catch (_) {
+      _me = null;
+      rethrow;
+    }
+  }
+}
 
 Json loginRequest(String state, String value) => switch (state) {
   'authorizationStateWaitPhoneNumber' => {
