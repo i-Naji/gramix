@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,6 +24,7 @@ class SessionState {
     this.stage = SessionStage.restoring,
     this.busy = false,
     this.proxy,
+    this.proxies = const [],
     this.authorization = const {},
     this.connection = '',
     this.issue,
@@ -32,6 +34,7 @@ class SessionState {
 
   final ProxySettings? proxy;
 
+  final List<ProxySettings> proxies;
   final Json authorization;
   final String connection;
   final String? issue;
@@ -42,6 +45,7 @@ class SessionState {
     SessionStage? stage,
     bool? busy,
     ProxySettings? Function()? proxy,
+    List<ProxySettings>? proxies,
     Json? authorization,
     String? connection,
     String? Function()? issue,
@@ -49,6 +53,7 @@ class SessionState {
     stage: stage ?? this.stage,
     busy: busy ?? this.busy,
     proxy: proxy == null ? this.proxy : proxy(),
+    proxies: proxies ?? this.proxies,
     authorization: authorization ?? this.authorization,
     connection: connection ?? this.connection,
     issue: issue == null ? this.issue : issue(),
@@ -108,6 +113,8 @@ class SessionController extends Notifier<SessionState> {
     foldersProvider,
   )();
 
+  bool _held = false;
+
   @override
   SessionState build() {
     ref.onDispose(() {
@@ -128,9 +135,15 @@ class SessionController extends Notifier<SessionState> {
     } on Problem catch (error) {
       issue = error.message;
     }
+    final proxies = await _savedProxies(proxy);
+    try {
+      _held = await _store.read(key: 'held') != null;
+    } catch (_) {
+      _held = true;
+    }
     if (!ref.mounted) return;
-    state = SessionState(proxy: proxy, issue: issue);
-    if (issue != null) return;
+    state = SessionState(proxy: proxy, proxies: proxies, issue: issue);
+    if (issue != null || _held) return;
     try {
       _halfway = await _store.read(key: 'halfway') != null;
     } catch (_) {}
@@ -233,14 +246,90 @@ class SessionController extends Notifier<SessionState> {
   }
 
   Future<bool> connect() => run(() async {
+    await _release();
     await _connect();
   });
+
+  Future<void> _hold() async {
+    _held = true;
+    await _store.write(key: 'held', value: '1');
+  }
+
+  /// Saves the proxy first, or the next launch would go without it.
+  Future<void> _release() async {
+    if (!_held) return;
+    if (state.proxy case final proxy?) {
+      await _store.write(key: 'proxy', value: proxy.link);
+    }
+    await _store.delete(key: 'held');
+    _held = false;
+  }
+
+  Future<bool> useProxy(ProxySettings proxy) =>
+      run(now: true, over: true, () async {
+        await Future.wait([_hold(), _letGo()]);
+        state = state.copyWith(proxy: () => proxy);
+        await _keepProxies([
+          ...state.proxies,
+          if (!state.proxies.any((p) => p.link == proxy.link)) proxy,
+        ]);
+        await _release();
+        await _connect();
+      });
 
   Future<void> _letGo() async {
     final opening = _client == null ? _connecting : null;
     if (_client != null || opening != null) await _close();
     await opening?.then((_) {}, onError: (Object _) {});
   }
+
+  Future<bool> removeProxy(ProxySettings proxy) async {
+    if (state.proxy?.link == proxy.link && !await forgetProxy()) return false;
+    try {
+      await _keepProxies([
+        for (final p in state.proxies)
+          if (p.link != proxy.link) p,
+      ]);
+      return true;
+    } catch (error) {
+      if (ref.mounted) state = state.copyWith(issue: () => describe(error));
+      return false;
+    }
+  }
+
+  Future<void> _keepProxies(List<ProxySettings> proxies) async {
+    state = state.copyWith(proxies: proxies);
+    await _store.write(
+      key: 'proxies',
+      value: jsonEncode([for (final p in proxies) p.link]),
+    );
+  }
+
+  /// The saved proxies, with the one [inUse] always among them.
+  Future<List<ProxySettings>> _savedProxies(ProxySettings? inUse) async {
+    final found = <ProxySettings>[];
+    try {
+      final saved = await _store.read(key: 'proxies');
+      if (saved != null) {
+        for (final link in jsonDecode(saved) as List) {
+          found.add(ProxySettings.parse(link as String));
+        }
+      }
+    } catch (_) {
+      // The one in use is saved on its own, so only the others are lost.
+    }
+    return [
+      ...found,
+      if (inUse != null && !found.any((p) => p.link == inUse.link)) inUse,
+    ];
+  }
+
+  /// Stops using the proxy and goes offline. It stays in the list.
+  Future<bool> forgetProxy() => run(over: true, () async {
+    await Future.wait([_hold(), _letGo()]);
+    await _store.delete(key: 'proxy');
+    state = state.copyWith(proxy: () => null);
+  });
 
   Future<bool> send(Json request) => run(() async {
     final client = _client;
@@ -372,7 +461,11 @@ class SessionController extends Notifier<SessionState> {
     _client = null;
     _connecting = null;
     client?.changed = null;
-    state = SessionState(busy: state.busy, proxy: state.proxy);
+    state = SessionState(
+      busy: state.busy,
+      proxy: state.proxy,
+      proxies: state.proxies,
+    );
     try {
       await audio.park();
     } finally {
