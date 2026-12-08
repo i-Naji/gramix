@@ -27,6 +27,7 @@ class SessionState {
     this.proxies = const [],
     this.authorization = const {},
     this.connection = '',
+    this.ping,
     this.issue,
   });
   final SessionStage stage;
@@ -37,6 +38,7 @@ class SessionState {
   final List<ProxySettings> proxies;
   final Json authorization;
   final String connection;
+  final int? ping;
   final String? issue;
 
   String get step => authorization['@type'] as String? ?? '';
@@ -48,6 +50,7 @@ class SessionState {
     List<ProxySettings>? proxies,
     Json? authorization,
     String? connection,
+    int? Function()? ping,
     String? Function()? issue,
   }) => SessionState(
     stage: stage ?? this.stage,
@@ -56,6 +59,7 @@ class SessionState {
     proxies: proxies ?? this.proxies,
     authorization: authorization ?? this.authorization,
     connection: connection ?? this.connection,
+    ping: ping == null ? this.ping : ping(),
     issue: issue == null ? this.issue : issue(),
   );
 }
@@ -374,7 +378,7 @@ class SessionController extends Notifier<SessionState> {
     }
     final proxy = state.proxy ?? await _savedProxy();
     if (stale()) return;
-    state = state.copyWith(stage: SessionStage.connecting);
+    state = state.copyWith(stage: SessionStage.connecting, ping: () => null);
     TelegramClient? client;
     try {
       final folders = await _folders;
@@ -388,7 +392,7 @@ class SessionController extends Notifier<SessionState> {
       if (stale()) return await client.close();
       _client = client;
       client.changed = _update;
-      await client.connect(
+      final ping = await client.connect(
         apiId: apiId,
         hash: hash,
         key: key,
@@ -403,18 +407,41 @@ class SessionController extends Notifier<SessionState> {
         stage: _stageOf(client),
         authorization: client.authorization,
         connection: client.connection,
+        ping: () => ping,
       );
       _noteStep();
     } catch (error) {
       if (stale()) return;
       _client = null;
-      state = state.copyWith(stage: SessionStage.signedOut);
+      state = state.copyWith(stage: SessionStage.signedOut, ping: () => null);
       try {
         await client?.close();
       } on TimeoutException {
         // It closes by itself. The first error is the one to show.
       }
       rethrow;
+    }
+  }
+
+  /// The ping of [proxy] in milliseconds.
+  Future<int> ping(ProxySettings? proxy) async {
+    final client = _client;
+    if (client == null) throw const Problem('Connect to Telegram first.');
+    final ping = await client.ping(proxy?.parameters);
+    if (client == _client && ref.mounted && proxy?.link == state.proxy?.link) {
+      state = state.copyWith(ping: () => ping);
+    }
+    return ping;
+  }
+
+  Future<void> _measure(TelegramClient client) async {
+    try {
+      final ping = await client.ping(state.proxy?.parameters);
+      if (client == _client && ref.mounted) {
+        state = state.copyWith(ping: () => ping);
+      }
+    } catch (_) {
+      // The connection state says enough.
     }
   }
 
@@ -443,6 +470,9 @@ class SessionController extends Notifier<SessionState> {
       return;
     }
     final moved = !identical(client.authorization, state.authorization);
+    final back =
+        client.connection == 'connectionStateReady' &&
+        state.connection != client.connection;
     state = state.copyWith(
       stage: _stageOf(client),
       authorization: client.authorization,
@@ -450,6 +480,9 @@ class SessionController extends Notifier<SessionState> {
       issue: moved ? () => null : null,
     );
     _noteStep();
+    if (back) {
+      if (state.ping == null) unawaited(_measure(client));
+    }
   }
 
   /// Closes Telegram.
