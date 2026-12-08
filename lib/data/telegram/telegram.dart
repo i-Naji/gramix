@@ -119,6 +119,7 @@ abstract interface class TelegramClient {
 
   Future<void> logout();
 
+  Future<void> ended();
   Future<void> close();
 }
 
@@ -234,6 +235,9 @@ class Telegram implements TelegramClient {
     await call({'@type': 'logOut'});
     await client.done.timeout(const Duration(seconds: 15));
   }
+
+  @override
+  Future<void> ended() => client.done.timeout(const Duration(seconds: 6));
 
   @override
   Future<AudioPage> audio({String offset = '', int minDate = 0}) =>

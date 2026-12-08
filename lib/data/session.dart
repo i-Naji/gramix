@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -26,6 +27,7 @@ class SessionState {
   const SessionState({
     this.stage = SessionStage.restoring,
     this.busy = false,
+    this.leaving = false,
     this.proxy,
     this.proxies = const [],
     this.authorization = const {},
@@ -37,6 +39,8 @@ class SessionState {
   final SessionStage stage;
   final bool busy;
 
+  /// A sign out is running.
+  final bool leaving;
   final ProxySettings? proxy;
 
   final List<ProxySettings> proxies;
@@ -51,6 +55,7 @@ class SessionState {
   SessionState copyWith({
     SessionStage? stage,
     bool? busy,
+    bool? leaving,
     ProxySettings? Function()? proxy,
     List<ProxySettings>? proxies,
     Json? authorization,
@@ -61,6 +66,7 @@ class SessionState {
   }) => SessionState(
     stage: stage ?? this.stage,
     busy: busy ?? this.busy,
+    leaving: leaving ?? this.leaving,
     proxy: proxy == null ? this.proxy : proxy(),
     proxies: proxies ?? this.proxies,
     authorization: authorization ?? this.authorization,
@@ -122,6 +128,11 @@ class SessionController extends Notifier<SessionState> {
   bool _cancelling = false;
   Future<void>? _connecting;
 
+  /// A new account must not start while the old files are being deleted.
+  Future<void>? _ending;
+
+  Future<void>? _finishing;
+
   late final Future<({String data, String cache})> _folders = ref.read(
     foldersProvider,
   )();
@@ -154,6 +165,11 @@ class SessionController extends Notifier<SessionState> {
     } catch (_) {
       _held = true;
     }
+    try {
+      await _finishLeaving();
+    } on Problem catch (error) {
+      issue = error.message;
+    }
     if (!ref.mounted) return;
     state = SessionState(proxy: proxy, proxies: proxies, issue: issue);
     if (issue != null || _held) return;
@@ -163,6 +179,28 @@ class SessionController extends Notifier<SessionState> {
     if (!ref.mounted) return;
     if (_halfway || proxy != null) return _resume();
     unawaited(checkDirect());
+  }
+
+  /// There while a sign out runs. Has [_asked] once Telegram was told.
+  Future<File> get _leaving async => File('${(await _folders).data}/leaving');
+  static const _asked = 'asked';
+
+  bool _wasAsked(File mark) =>
+      mark.existsSync() && mark.readAsStringSync() == _asked;
+
+  /// Finishes a sign out that was cut off when the app closed.
+  Future<void> _finishLeaving() async {
+    final mark = await _leaving;
+    if (!mark.existsSync()) return;
+    try {
+      await _deleteSession();
+      await _store.delete(key: 'key');
+      await mark.delete();
+    } catch (_) {
+      throw const Problem(
+        'The last sign out isn\'t finished. Open Gramix again to go on.',
+      );
+    }
   }
 
   static const _shut =
@@ -226,6 +264,7 @@ class SessionController extends Notifier<SessionState> {
   Future<void> cancel() async {
     final running = _running;
     if (running == null || !state.busy) return;
+    if (state.leaving) return;
     _cancelling = true;
     try {
       await _letGo();
@@ -325,6 +364,7 @@ class SessionController extends Notifier<SessionState> {
 
   Future<bool> removeProxy(ProxySettings proxy) async {
     if (state.proxy?.link == proxy.link && !await forgetProxy()) return false;
+    if (state.leaving) return false;
     try {
       await _keepProxies([
         for (final p in state.proxies)
@@ -377,16 +417,27 @@ class SessionController extends Notifier<SessionState> {
     await client.call(request);
   });
 
-  Future<void> disconnect() async {
+  Future<void> disconnect({bool forget = false}) async {
     final run = _run;
     try {
-      await _close();
+      await _close(forget: forget);
     } finally {
       if (ref.mounted && run == _run) {
         state = state.copyWith(busy: false, issue: () => null);
       }
     }
   }
+
+  /// Without a connection the account only leaves this phone.
+  Future<bool> signOut() => run(now: true, over: true, () async {
+    final held = _held;
+    _held = true;
+    try {
+      await _close(logout: true);
+    } finally {
+      _held = held;
+    }
+  });
 
   /// Calls during a connect share it.
   Future<void> _connect() {
@@ -398,10 +449,15 @@ class SessionController extends Notifier<SessionState> {
     return _connecting = mine;
   }
 
-  Future<void> _open() async {
-    if (_cancelling || _client != null) return;
+  Future<void> _open({bool again = false}) async {
+    if (_cancelling) return;
     final attempt = _attempt;
     bool stale() => attempt != _attempt || !ref.mounted;
+    while ((_ending ?? _finishing) != null) {
+      await (_ending ?? _finishing);
+      if (stale()) return;
+    }
+    if (_client != null) return;
     final (:id, :hash) = ref.read(credentialsProvider);
     final apiId = int.tryParse(id);
     if (apiId == null ||
@@ -413,6 +469,7 @@ class SessionController extends Notifier<SessionState> {
       );
     }
     final proxy = state.proxy ?? await _savedProxy();
+    await _finishLeaving();
     if (stale()) return;
     state = state.copyWith(stage: SessionStage.connecting, ping: () => null);
     TelegramClient? client;
@@ -428,15 +485,53 @@ class SessionController extends Notifier<SessionState> {
       if (stale()) return await client.close();
       _client = client;
       client.changed = _update;
-      final ping = await client.connect(
-        apiId: apiId,
-        hash: hash,
-        key: key,
-        directory: folders.data,
-        cache: folders.cache,
-        proxy: proxy?.parameters,
-        wait: true,
-      );
+      int? ping;
+      try {
+        ping = await client.connect(
+          apiId: apiId,
+          hash: hash,
+          key: key,
+          directory: folders.data,
+          cache: folders.cache,
+          proxy: proxy?.parameters,
+          wait: true,
+        );
+      } catch (_) {
+        if (again || !_isEnding(client)) rethrow;
+        // There is nobody to tell, so the old session just goes.
+        if (!stale()) await _finishSession(client, tell: false);
+        client = null;
+        rethrow;
+      }
+      if (stale()) return;
+      final left = _wasAsked(await _leaving);
+      if (stale()) return;
+      if (!again &&
+          (_isEnding(client) ||
+              left && client.state == 'authorizationStateReady')) {
+        final done = Completer<void>();
+        final mine = _finishing = done.future;
+        try {
+          await _finishSession(client);
+        } finally {
+          if (_finishing == mine) _finishing = null;
+          done.complete();
+        }
+        if (stale()) return;
+        return await _open(again: true);
+      }
+      if (client.state == 'authorizationStateWaitPhoneNumber') {
+        await _forgetAccount();
+        if (stale()) return;
+      }
+      final mark = await _leaving;
+      if (stale()) return;
+      // A sign out that timed out either failed or is complete by now.
+      final sure = const {
+        'authorizationStateReady',
+        'authorizationStateWaitPhoneNumber',
+      }.contains(client.state);
+      if (sure && mark.existsSync()) await mark.delete();
       if (stale()) return;
       state = state.copyWith(
         proxy: () => proxy,
@@ -446,6 +541,7 @@ class SessionController extends Notifier<SessionState> {
         connection: client.connection,
         ping: () => ping,
       );
+      if (ping == null) unawaited(_measure(client));
       _noteStep();
     } catch (error) {
       if (stale()) return;
@@ -462,6 +558,33 @@ class SessionController extends Notifier<SessionState> {
       }
       rethrow;
     }
+  }
+
+  static bool _isEnding(TelegramClient client) => const {
+    'authorizationStateLoggingOut',
+    'authorizationStateClosing',
+    'authorizationStateClosed',
+  }.contains(client.state);
+
+  /// Gives Telegram a few seconds to hear about an earlier sign out.
+  Future<void> _finishSession(TelegramClient client, {bool tell = true}) async {
+    client.changed = null;
+    try {
+      if (tell) {
+        _isEnding(client) ? await client.ended() : await client.logout();
+      }
+    } catch (_) {
+      // Telegram still lists this phone then, under Settings, Devices.
+    }
+    try {
+      await client.close();
+    } finally {
+      if (_client == client) _client = null;
+    }
+    await _deleteSession();
+    await _store.delete(key: 'key');
+    final mark = await _leaving;
+    if (mark.existsSync()) await mark.delete();
   }
 
   /// The ping of [proxy] in milliseconds.
@@ -508,6 +631,7 @@ class SessionController extends Notifier<SessionState> {
     // Updates during connect only matter once the connection has been checked.
     if (state.stage == SessionStage.connecting) return;
     if (client.state == 'authorizationStateClosed') {
+      unawaited(_signedOutElsewhere());
       return;
     }
     final moved = !identical(client.authorization, state.authorization);
@@ -526,27 +650,109 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  /// Closes Telegram.
-  Future<void> _close() async {
+  Future<void> _signedOutElsewhere() async {
+    await disconnect(forget: true);
+    if (!ref.mounted || state.stage != SessionStage.signedOut) return;
+    state = state.copyWith(
+      issue: () => 'You were signed out on another device.',
+    );
+  }
+
+  /// Deletes TDLib's files.
+  Future<void> _deleteSession() async {
+    final folders = await _folders;
+    for (final path in ['${folders.data}/session', '${folders.cache}/media']) {
+      final folder = Directory(path);
+      if (folder.existsSync()) await folder.delete(recursive: true);
+    }
+  }
+
+  /// Removes everything that belongs to the account.
+  Future<void> _forgetAccount() async {
+    if (ref.mounted) {
+      state = SessionState(
+        stage: _client == null ? SessionStage.signedOut : state.stage,
+        busy: state.busy,
+        leaving: state.leaving,
+        proxy: state.proxy,
+        proxies: state.proxies,
+      );
+    }
+    final audio = ref.read(playbackProvider);
+    await audio.stop();
+  }
+
+  /// Closes Telegram. The library stays, unless we sign out or [forget] it.
+  Future<void> _close({bool logout = false, bool forget = false}) async {
     _attempt++;
     final client = _client;
+    final opening = _connecting;
     // The app can go away while we wait, and ref with it.
     final audio = ref.read(playbackProvider);
     _client = null;
+    _checking = null;
     _connecting = null;
     client?.changed = null;
     state = SessionState(
+      stage: SessionStage.offline,
       busy: state.busy,
+      leaving: state.leaving || logout || forget,
       proxy: state.proxy,
       proxies: state.proxies,
     );
+    final leaves = logout || forget;
+    var told = true;
+    final ended = Completer<void>();
+    if (leaves) {
+      _ending = ended.future;
+    }
     try {
-      await audio.park();
+      final mark = await _leaving;
+      // If the app is closed from here on, the next start does the rest.
+      if (leaves) {
+        try {
+          await mark.create(recursive: true);
+        } on FileSystemException {
+          // A full disk must not stop the sign out.
+        }
+      }
+      await (audio.park());
+      if (!leaves) return;
+      if (logout) {
+        if (client != null) {
+          try {
+            if (mark.existsSync()) await mark.writeAsString(_asked);
+            // Telegram's servers have to answer, which takes forever offline.
+            final online = const {
+              'connectionStateReady',
+              'connectionStateUpdating',
+            }.contains(client.connection);
+            await client.logout().timeout(Duration(seconds: online ? 15 : 4));
+          } on TimeoutException {
+            told = !mark.existsSync();
+          } catch (_) {
+            if (mark.existsSync()) await mark.delete();
+            rethrow;
+          }
+        } else {
+          await opening?.then((_) {}, onError: (Object _) {});
+          await _deleteSession();
+        }
+        if (told) await _store.delete(key: 'key');
+      }
+      await _forgetAccount();
+      if (told && mark.existsSync()) await mark.delete();
     } finally {
       try {
         await client?.close();
       } on TimeoutException {
         // It closes by itself.
+      } finally {
+        if (_ending == ended.future) {
+          _ending = null;
+          if (ref.mounted) state = state.copyWith(leaving: false);
+        }
+        ended.complete();
       }
     }
   }

@@ -93,6 +93,12 @@ class FakeClient implements TelegramClient {
   /// Telegram never says that a sign out is complete.
   bool stuck = false;
   Completer<void>? ending;
+  @override
+  Future<void> ended() async {
+    log.add('gone');
+    await ending?.future;
+    if (stuck) throw TimeoutException('slow');
+  }
 
   @override
   Future<void> close() async {
