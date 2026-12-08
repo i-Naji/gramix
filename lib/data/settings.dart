@@ -9,6 +9,10 @@ final settingsProvider = NotifierProvider<Settings, Map<String, Object?>>(
   Settings.new,
 );
 
+final glassProvider = Provider<bool>(
+  (ref) => ref.watch(settingsProvider.select((s) => s['glass'] != false)),
+);
+
 class Settings extends Notifier<Map<String, Object?>> {
   Future<bool> _saving = Future.value(true);
   late Future<void> _loaded;
