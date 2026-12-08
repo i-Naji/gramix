@@ -137,6 +137,8 @@ class SessionController extends Notifier<SessionState> {
     foldersProvider,
   )();
 
+  TelegramClient? get client => _client;
+
   bool _held = false;
 
   @override
