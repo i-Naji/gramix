@@ -19,6 +19,9 @@ enum SessionStage {
   ready,
 }
 
+/// Whether Telegram can be reached without a proxy.
+enum Direct { unknown, checking, works, blocked }
+
 class SessionState {
   const SessionState({
     this.stage = SessionStage.restoring,
@@ -29,6 +32,7 @@ class SessionState {
     this.connection = '',
     this.ping,
     this.issue,
+    this.direct = Direct.unknown,
   });
   final SessionStage stage;
   final bool busy;
@@ -40,6 +44,7 @@ class SessionState {
   final String connection;
   final int? ping;
   final String? issue;
+  final Direct direct;
 
   String get step => authorization['@type'] as String? ?? '';
 
@@ -52,6 +57,7 @@ class SessionState {
     String? connection,
     int? Function()? ping,
     String? Function()? issue,
+    Direct? direct,
   }) => SessionState(
     stage: stage ?? this.stage,
     busy: busy ?? this.busy,
@@ -61,6 +67,7 @@ class SessionState {
     connection: connection ?? this.connection,
     ping: ping == null ? this.ping : ping(),
     issue: issue == null ? this.issue : issue(),
+    direct: direct ?? this.direct,
   );
 }
 
@@ -108,6 +115,8 @@ class SessionController extends Notifier<SessionState> {
   /// Grows with every [run].
   int _run = 0;
 
+  Future<Object?>? _checking;
+
   Future<void>? _running;
 
   bool _cancelling = false;
@@ -153,6 +162,7 @@ class SessionController extends Notifier<SessionState> {
     } catch (_) {}
     if (!ref.mounted) return;
     if (_halfway || proxy != null) return _resume();
+    unawaited(checkDirect());
   }
 
   static const _shut =
@@ -233,8 +243,10 @@ class SessionController extends Notifier<SessionState> {
     var dropped = false;
     try {
       if (!now) {
+        final failed = await _checking;
         if (!ref.mounted) return false;
         dropped = attempt != _attempt;
+        if (!dropped && failed is Unreachable) throw failed;
       }
       if (!dropped) await task();
     } catch (error) {
@@ -247,6 +259,30 @@ class SessionController extends Notifier<SessionState> {
     final gone = dropped || _cancelling;
     state = state.copyWith(busy: false, issue: () => gone ? null : issue);
     return !gone && issue == null;
+  }
+
+  /// Tries Telegram without a proxy and stays connected if that works.
+  Future<void> checkDirect() async {
+    if (state.busy ||
+        _held ||
+        state.proxy != null ||
+        _client != null ||
+        _checking != null) {
+      return;
+    }
+    state = state.copyWith(direct: Direct.checking, issue: () => null);
+    final attempt = _attempt;
+    final check = _checking = _connect().then<Object?>(
+      (_) => null,
+      onError: (Object error) => error,
+    );
+    await check;
+    if (attempt != _attempt || !ref.mounted) return;
+    _checking = null;
+    // The user sees any other error when they sign in.
+    if (state.direct == Direct.checking) {
+      state = state.copyWith(direct: Direct.unknown);
+    }
   }
 
   Future<bool> connect() => run(() async {
@@ -404,6 +440,7 @@ class SessionController extends Notifier<SessionState> {
       if (stale()) return;
       state = state.copyWith(
         proxy: () => proxy,
+        direct: proxy == null ? Direct.works : Direct.unknown,
         stage: _stageOf(client),
         authorization: client.authorization,
         connection: client.connection,
@@ -413,7 +450,11 @@ class SessionController extends Notifier<SessionState> {
     } catch (error) {
       if (stale()) return;
       _client = null;
-      state = state.copyWith(stage: SessionStage.signedOut, ping: () => null);
+      state = state.copyWith(
+        stage: SessionStage.signedOut,
+        ping: () => null,
+        direct: error is Unreachable ? Direct.blocked : null,
+      );
       try {
         await client?.close();
       } on TimeoutException {
