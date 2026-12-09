@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/ui/features/login/login_art.dart';
 import 'package:gramix/ui/features/login/login_parts.dart';
+import 'package:gramix/ui/features/login/phone_number.dart';
+import 'package:gramix/ui/features/login/phone_page.dart';
+import 'package:gramix/ui/features/login/welcome.dart';
 
 class LoginPage extends ConsumerStatefulWidget {
   const LoginPage({super.key, required this.onPreview});
@@ -12,20 +15,51 @@ class LoginPage extends ConsumerStatefulWidget {
 }
 
 class _LoginPageState extends ConsumerState<LoginPage> {
+  late final PhoneEntry _entry;
+
+  bool _phone = false;
+
   /// The user went back from a step that Telegram still waits for.
   bool _away = false;
 
   /// Another request ended that step.
   bool _over = false;
 
+  bool _sending = false;
+
+  SessionController get _session => ref.read(sessionProvider.notifier);
+
   @override
   void initState() {
     super.initState();
+    final place =
+        WidgetsBinding.instance.platformDispatcher.locale.countryCode ?? '';
+    _entry = PhoneEntry(countryOf(place) ?? countryOf('IR'));
   }
 
   @override
   void dispose() {
+    _entry.dispose();
     super.dispose();
+  }
+
+  Future<void> _begin({String? number}) async {
+    final now = ref.read(sessionProvider);
+    if (now.proxy == null) {
+      if (!mounted) return;
+    }
+    setState(() {
+      _over = _away;
+    });
+    _sending = number != null;
+    _sending = false;
+    if (mounted) setState(() => _away = _over = false);
+  }
+
+  void _edited() {
+    if (!_sending) return;
+    _sending = false;
+    _session.cancel();
   }
 
   /// Telegram waits for an answer to something we asked for here.
@@ -44,12 +78,23 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     final now = ref.read(sessionProvider);
     if (!_waits(now)) {
       FocusScope.of(context).unfocus();
+      setState(() => _phone = false);
     } else if (_away) {
       setState(() => _away = false);
     } else if (!now.busy) {
-      setState(() {});
+      setState(() {
+        _phone = false;
+      });
     }
   }
+
+  void _openPhone() => setState(() {
+    if (_away && _waits(ref.read(sessionProvider))) {
+      _away = false;
+    } else {
+      _phone = true;
+    }
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +109,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     });
     final now = ref.watch(sessionProvider);
     final step = _waits(now) && !_away;
-    final first = !step;
+    final first = !step && !_phone;
+    final trouble = LoginTrouble(
+      now,
+      small: !first,
+      onCheck: _session.checkDirect,
+      onProxy: () => showProxies(context),
+    );
     return PopScope(
       canPop: first,
       onPopInvokedWithResult: (popped, _) {
@@ -110,6 +161,26 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                         : const Duration(milliseconds: 220),
                     layoutBuilder: (page, old) =>
                         Stack(fit: StackFit.expand, children: [...old, ?page]),
+                    child: first
+                        ? Welcome(
+                            key: const ValueKey('first'),
+                            busy: now.busy,
+                            trouble: trouble,
+                            onPhone: _openPhone,
+                            onQr: _begin,
+                          )
+                        : PhonePage(
+                            key: const ValueKey('phone'),
+                            entry: _entry,
+                            busy: now.busy,
+                            trouble: trouble,
+                            blocked:
+                                now.proxy == null &&
+                                now.direct == Direct.blocked,
+                            onSend: (number) => _begin(number: number),
+                            onEdit: _edited,
+                            onCancel: _session.cancel,
+                          ),
                   ),
                 ),
               ],
