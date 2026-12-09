@@ -51,6 +51,8 @@ class SessionState {
   final Direct direct;
 
   String get step => authorization['@type'] as String? ?? '';
+  bool get connected =>
+      stage == SessionStage.signingIn || stage == SessionStage.ready;
 
   SessionState copyWith({
     SessionStage? stage,
