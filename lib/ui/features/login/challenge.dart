@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/ui/core/clock.dart';
+import 'package:gramix/ui/features/login/code_boxes.dart';
 import 'package:gramix/ui/features/login/login_parts.dart';
 import 'package:gramix/ui/features/login/phone_number.dart';
 
@@ -32,12 +34,16 @@ class _ChallengeState extends State<Challenge> {
       replacement = TextEditingController(),
       confirm = TextEditingController();
   Timer? timer, _reset;
+  bool _resetDue = false;
 
   /// When each step came, also when the page is opened again.
   static final _since = Expando<DateTime>();
   int remaining = 0;
   bool show = false;
 
+  late bool recover = _recoveryMail.isNotEmpty;
+  String get _recoveryMail =>
+      widget.data['recovery_email_address_pattern'] as String? ?? '';
   String? invalid;
   String get step => widget.data['@type'] as String;
   Json get info => widget.data['code_info'] as Json? ?? {};
@@ -53,7 +59,8 @@ class _ChallengeState extends State<Challenge> {
     super.didUpdateWidget(old);
     if (widget.data != old.data) {
       final late = old.data['recovery_email_address_pattern'] as String? ?? '';
-      if (late.isEmpty) {
+      if (late.isEmpty && _recoveryMail.isNotEmpty && !recover) {
+        recover = true;
         answer.clear();
       }
       resetTimeout();
@@ -65,8 +72,17 @@ class _ChallengeState extends State<Challenge> {
   void resetTimeout() {
     timer?.cancel();
     _reset?.cancel();
+    _resetDue = false;
     final since = _since[widget.data] ??= DateTime.now();
     final gone = DateTime.now().difference(since);
+    // Telegram doesn't tell when this time is over.
+    final reset = widget.data['email_address_reset_state'] as Json?;
+    if (reset?['reset_in'] case final int seconds) {
+      _reset = Timer(
+        Duration(seconds: seconds) - gone,
+        () => setState(() => _resetDue = true),
+      );
+    }
     remaining = (info['timeout'] as int? ?? 0) - gone.inSeconds;
     if (remaining <= 0) return;
     final seconds = remaining;
@@ -88,7 +104,7 @@ class _ChallengeState extends State<Challenge> {
 
   /// The digits of the code, or 0 when it isn't known.
   int get _digits {
-    if (!step.endsWith('Code')) return 0;
+    if (recover || !step.endsWith('Code')) return 0;
     final length = delivery['length'] ?? info['length'];
     return length is int && length >= 3 && length <= 8 ? length : 0;
   }
@@ -132,15 +148,71 @@ class _ChallengeState extends State<Challenge> {
       return;
     }
     setState(() => invalid = null);
-    final code = step.endsWith('Code') ? latinDigits(value) : value;
-    final right = await widget.send(loginRequest(step, code));
-    if (right || !mounted || _digits == 0) return;
-    setState(() => _wrong = true);
-    answer.selection = TextSelection(
-      baseOffset: 0,
-      extentOffset: answer.text.length,
+    if (recover) {
+      if (replacement.text.trim().isEmpty || replacement.text != confirm.text) {
+        setState(() => invalid = 'Enter the same new password twice.');
+        return;
+      }
+      widget.send({
+        '@type': 'recoverAuthenticationPassword',
+        'recovery_code': latinDigits(value.trim()),
+        'new_password': replacement.text,
+        'new_hint': '',
+      });
+    } else {
+      final code = step.endsWith('Code') ? latinDigits(value) : value;
+      final right = await widget.send(loginRequest(step, code));
+      if (right || !mounted || _digits == 0) return;
+      setState(() => _wrong = true);
+      answer.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: answer.text.length,
+      );
+    }
+  }
+
+  /// Telegram can go back to a text message.
+  Widget? _lostMail() {
+    final reset = widget.data['email_address_reset_state'] as Json?;
+    if (reset == null) return null;
+    final wait = switch (reset['@type']) {
+      'emailAddressResetStatePending' => reset['reset_in'],
+      _ => reset['wait_period'],
+    };
+    final time = Duration(seconds: _resetDue ? 0 : wait as int? ?? 0);
+    if (reset['@type'] == 'emailAddressResetStatePending' &&
+        time > Duration.zero) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Text(
+          'You can log in without this email in ${howLong(time)}.',
+          textAlign: TextAlign.center,
+          style: smallText(context),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        LoginLink(
+          'I can\'t open this email',
+          onPressed: widget.busy
+              ? null
+              : () => widget.send({'@type': 'resetAuthenticationEmailAddress'}),
+        ),
+        if (time > Duration.zero)
+          Text(
+            'Telegram needs ${howLong(time)} for that.',
+            textAlign: TextAlign.center,
+            style: smallText(context),
+          ),
+      ],
     );
   }
+
+  /// Blocks typing while Telegram answers.
+  late final _whenFree = TextInputFormatter.withFunction(
+    (old, now) => widget.busy ? old : now,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -152,12 +224,17 @@ class _ChallengeState extends State<Challenge> {
     final emailCode = step == 'authorizationStateWaitEmailCode';
     final phoneCode = step == 'authorizationStateWaitCode';
     final unsupported = !qr && !phoneCode && !password && !mail && !emailCode;
+    final isWord = {
+      'authenticationCodeTypeSmsWord',
+      'authenticationCodeTypeSmsPhrase',
+    }.contains(delivery['@type']);
     final hasRecovery = widget.data['has_recovery_email_address'] == true;
     final hint = widget.data['password_hint'] as String? ?? '';
     final title = switch (step) {
       'authorizationStateWaitOtherDeviceConfirmation' => 'Log in with QR code',
       'authorizationStateWaitCode' => _where.$1,
-      'authorizationStateWaitPassword' => 'Two-step verification',
+      'authorizationStateWaitPassword' =>
+        recover ? 'Reset your password' : 'Two-step verification',
       'authorizationStateWaitEmailAddress' => 'Your email',
       'authorizationStateWaitEmailCode' => 'Check your email',
       'authorizationStateWaitRegistration' => 'Account not found',
@@ -170,7 +247,9 @@ class _ChallengeState extends State<Challenge> {
         'On your other device, open Telegram and go to Settings → Devices → Link Desktop Device. Scan this code to sign in to Gramix.',
       'authorizationStateWaitCode' => _where.$2,
       'authorizationStateWaitPassword' =>
-        hint.isEmpty
+        recover
+            ? 'Enter the code sent to ${_recoveryMail.isEmpty ? 'your email' : _recoveryMail} and choose a new Telegram password. This changes your password on all devices.'
+            : hint.isEmpty
             ? 'Enter your Telegram password.'
             : 'Your password hint is “$hint”.',
       'authorizationStateWaitEmailAddress' =>
@@ -189,7 +268,17 @@ class _ChallengeState extends State<Challenge> {
         token.startsWith('tg://login?') &&
         (Uri.tryParse(token)?.queryParameters['token']?.isNotEmpty ?? false);
     final resend = emailCode || (phoneCode && info['next_type'] != null);
+    final codeInput = phoneCode || emailCode || recover;
     final digits = _digits;
+    final name = mail
+        ? 'Email address'
+        : recover
+        ? 'Recovery code'
+        : password
+        ? 'Password'
+        : isWord
+        ? 'Word or phrase'
+        : 'Login code';
     final phone = phoneCode ? spaced('${info['phone_number'] ?? ''}') : '';
     return LoginStep(
       icon: qr && validQr
@@ -247,12 +336,96 @@ class _ChallengeState extends State<Challenge> {
             textAlign: TextAlign.center,
           ),
         if (!qr && !unsupported) ...[
+          if (digits > 0)
+            CodeBoxes(
+              controller: answer,
+              length: digits,
+              wrong: _wrong,
+              busy: widget.busy,
+              onChanged: (code) {
+                setState(() => _wrong = false);
+                if (code.length == digits) submit();
+              },
+            )
+          else
+            Semantics(
+              label: name,
+              child: TextField(
+                controller: answer,
+                // A disabled field would close the keyboard.
+                inputFormatters: [_whenFree],
+                onEditingComplete: recover ? null : () {},
+                style: fieldText,
+                autofocus: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                obscureText: password && !recover && !show,
+                keyboardType: mail
+                    ? TextInputType.emailAddress
+                    : codeInput && !isWord
+                    ? TextInputType.number
+                    : TextInputType.text,
+                autofillHints: codeInput
+                    ? const [AutofillHints.oneTimeCode]
+                    : null,
+                textInputAction: recover
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                onSubmitted: recover ? null : (_) => submit(),
+                decoration: fieldLook(context, hint: name).copyWith(
+                  suffixIcon: password && !recover
+                      ? IconButton(
+                          tooltip: show ? 'Hide password' : 'Show password',
+                          icon: Icon(
+                            show ? Icons.visibility_off : Icons.visibility,
+                          ),
+                          onPressed: () => setState(() => show = !show),
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          if (recover) ...[
+            const SizedBox(height: 8),
+            Semantics(
+              label: 'New password',
+              child: TextField(
+                controller: replacement,
+                inputFormatters: [_whenFree],
+                style: fieldText,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.next,
+                decoration: fieldLook(context, hint: 'New password'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Semantics(
+              label: 'Confirm new password',
+              child: TextField(
+                controller: confirm,
+                inputFormatters: [_whenFree],
+                style: fieldText,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: fieldLook(context, hint: 'Confirm new password'),
+                onSubmitted: (_) => submit(),
+              ),
+            ),
+          ],
           ?error,
           const SizedBox(height: 16),
           // A full code is sent by itself.
           if (digits == 0 || _wrong)
             LoginButton(
-              digits > 0 ? 'Try again' : 'Continue',
+              digits > 0
+                  ? 'Try again'
+                  : recover
+                  ? 'Change password and sign in'
+                  : 'Continue',
               onPressed: widget.busy ? null : submit,
             ),
           if (resend && remaining > 0)
@@ -293,16 +466,25 @@ class _ChallengeState extends State<Challenge> {
                       if (sent && mounted) answer.clear();
                     },
             ),
+          if (emailCode) ?_lostMail(),
           if (password &&
               hasRecovery &&
               widget.data['has_passport_data'] != true)
             LoginLink(
-              'Send a recovery code',
+              recover ? 'Use password instead' : 'Send a recovery code',
               onPressed: widget.busy
                   ? null
                   : () async {
+                      final on = !recover;
+                      if (on) {
+                        final sent = await widget.send({
+                          '@type': 'requestAuthenticationPasswordRecovery',
+                        });
+                        if (!sent) return;
+                      }
                       if (!mounted) return;
                       setState(() {
+                        recover = on;
                         invalid = null;
                         answer.clear();
                         replacement.clear();
@@ -312,6 +494,7 @@ class _ChallengeState extends State<Challenge> {
                     },
             ),
           if (password &&
+              !recover &&
               (!hasRecovery || widget.data['has_passport_data'] == true))
             Padding(
               padding: EdgeInsets.only(top: 12),
