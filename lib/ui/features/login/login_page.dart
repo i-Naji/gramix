@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/session.dart';
+import 'package:gramix/ui/features/login/challenge.dart';
 import 'package:gramix/ui/features/login/login_art.dart';
 import 'package:gramix/ui/features/login/login_parts.dart';
 import 'package:gramix/ui/features/login/phone_number.dart';
@@ -60,6 +61,19 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     if (!_sending) return;
     _sending = false;
     _session.cancel();
+  }
+
+  void _changeNumber() {
+    final now = ref.read(sessionProvider);
+    if (now.busy) return;
+    final info = now.authorization['code_info'];
+    final sentTo = info is Map ? info['phone_number'] as String? : null;
+    if (_entry.number.text.isEmpty && sentTo != null) {
+      _entry.take('+${sentTo.replaceAll('+', '')}');
+    }
+    setState(() {
+      _phone = true;
+    });
   }
 
   /// Telegram waits for an answer to something we asked for here.
@@ -169,7 +183,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                             onPhone: _openPhone,
                             onQr: _begin,
                           )
-                        : PhonePage(
+                        : !step
+                        ? PhonePage(
                             key: const ValueKey('phone'),
                             entry: _entry,
                             busy: now.busy,
@@ -180,6 +195,15 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                             onSend: (number) => _begin(number: number),
                             onEdit: _edited,
                             onCancel: _session.cancel,
+                          )
+                        : Challenge(
+                            key: ValueKey(now.step),
+                            data: now.authorization,
+                            busy: now.busy,
+                            issue: now.issue,
+                            send: _session.send,
+                            onPhone: _changeNumber,
+                            onQr: _begin,
                           ),
                   ),
                 ),
