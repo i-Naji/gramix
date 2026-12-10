@@ -54,6 +54,14 @@ class SessionState {
   bool get connected =>
       stage == SessionStage.signingIn || stage == SessionStage.ready;
 
+  bool get online =>
+      connected &&
+      switch (connection) {
+        'connectionStateReady' || 'connectionStateUpdating' => true,
+        '' => ping != null,
+        _ => false,
+      };
+
   SessionState copyWith({
     SessionStage? stage,
     bool? busy,
@@ -103,6 +111,9 @@ final sessionProvider = NotifierProvider<SessionController, SessionState>(
   SessionController.new,
 );
 
+/// Waiting for another device to scan the QR code.
+const qrStep = 'authorizationStateWaitOtherDeviceConfirmation';
+
 /// A readable text for anything a request can throw.
 String describe(Object error) => switch (error) {
   Problem(:final message) => message,
@@ -126,6 +137,9 @@ class SessionController extends Notifier<SessionState> {
   Future<Object?>? _checking;
 
   Future<void>? _running;
+
+  /// The last [run] that was given up.
+  int _given = 0;
 
   bool _cancelling = false;
   Future<void>? _connecting;
@@ -268,6 +282,7 @@ class SessionController extends Notifier<SessionState> {
   Future<void> cancel() async {
     final running = _running;
     if (running == null || !state.busy) return;
+    _given = _run;
     if (state.leaving) return;
     _cancelling = true;
     try {
@@ -420,6 +435,38 @@ class SessionController extends Notifier<SessionState> {
     if (client == null) throw const Problem('Connect to Telegram first.');
     await client.call(request);
   });
+
+  /// Asks for a login code, or for a QR code when [number] is null.
+  Future<bool> startSignIn({String? number}) => run(over: true, () async {
+    final mine = _run;
+    await _release();
+    await _connect();
+    if (_cancelling) return;
+    if (number != null) await _endScan();
+    final client = _client;
+    if (_cancelling || mine == _given || client == null) return;
+    if (client.state == 'authorizationStateReady') return;
+    if (number == null) {
+      if (client.state == qrStep) return;
+      await client.call({
+        '@type': 'requestQrCodeAuthentication',
+        'other_user_ids': <int>[],
+      });
+    } else {
+      await client.call(
+        loginRequest('authorizationStateWaitPhoneNumber', number),
+      );
+    }
+  });
+
+  /// Telegram takes no number while it waits for a scan, so start again.
+  Future<void> _endScan() async {
+    if (_client?.state != qrStep) return;
+    await _close(logout: true);
+    await _connect();
+  }
+
+  Future<bool> stopScanning() => run(_endScan);
 
   Future<void> disconnect({bool forget = false}) async {
     final run = _run;

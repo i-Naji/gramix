@@ -8,6 +8,7 @@ import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/features/login/code_boxes.dart';
 import 'package:gramix/ui/features/login/login_parts.dart';
 import 'package:gramix/ui/features/login/phone_number.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 /// What Telegram asks after the number: a code, a password or more.
 class Challenge extends StatefulWidget {
@@ -304,6 +305,12 @@ class _ChallengeState extends State<Challenge> {
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(24),
+              ),
+              child: QrImageView(
+                data: token,
+                size: 210,
+                padding: const EdgeInsets.all(8),
+                semanticsLabel: 'Telegram sign-in QR code',
               ),
             ),
           ),

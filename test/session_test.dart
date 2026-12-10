@@ -192,6 +192,27 @@ void main() {
       expect(now().direct, Direct.works);
     });
 
+    test('signing in waits for the check and connects once', () async {
+      final slow = FakeClient()..connecting = Completer();
+      final session = await start(proxy: null, telegram: slow);
+      final sent = session.startSignIn(number: '+12025550123');
+      await pumpEventQueue();
+      expect(slow.log, ['connect']);
+      slow.connecting!.complete(5);
+      expect(await sent, isTrue);
+      expect(slow.log, ['connect', 'setAuthenticationPhoneNumber']);
+    });
+
+    test('a failed check does not make sign in try twice', () async {
+      final slow = FakeClient()..connecting = Completer();
+      final session = await start(proxy: null, telegram: slow);
+      final sent = session.startSignIn(number: '+12025550123');
+      slow.connecting!.completeError(const Unreachable());
+      expect(await sent, isFalse);
+      expect(slow.log, ['connect', 'close']);
+      expect(now().direct, Direct.blocked);
+    });
+
     test('adding a proxy does not wait for the check', () async {
       final slow = FakeClient()..connecting = Completer();
       final session = await start(proxy: null, telegram: slow);
@@ -218,6 +239,43 @@ void main() {
       cut.closing!.complete();
       expect(await used, isTrue);
       expect(opened, 2);
+    });
+
+    test('a disconnect cancels a sign in that waits for it', () async {
+      final slow = FakeClient()..connecting = Completer();
+      final session = await start(proxy: null, telegram: slow);
+      final sent = session.startSignIn(number: '+12025550123');
+      await pumpEventQueue();
+      await session.disconnect();
+      slow.connecting!.complete(5);
+      expect(await sent, isFalse);
+      expect(slow.log, ['connect', 'close']);
+      expect(now().stage, SessionStage.signedOut);
+    });
+
+    test('a sign in that waits for it can be cancelled', () async {
+      final slow = FakeClient()..hanging = Completer();
+      final session = await start(proxy: null, telegram: slow);
+      final sent = session.startSignIn(number: '+12025550123');
+      await pumpEventQueue();
+      await session.cancel();
+      expect(await sent, isFalse);
+      expect((now().busy, now().issue), (false, null));
+      client = FakeClient();
+      expect(await session.startSignIn(number: '+12025550199'), isTrue);
+      expect(slow.log, ['connect', 'close']);
+    });
+
+    test('a proxy takes the place of a sign in that waits for it', () async {
+      final slow = FakeClient()..hanging = Completer();
+      final session = await start(proxy: null, telegram: slow);
+      final sent = session.startSignIn(number: '+12025550123');
+      await pumpEventQueue();
+      client = FakeClient();
+      expect(await session.useProxy(ProxySettings.parse(link)), isTrue);
+      expect(await sent, isFalse);
+      expect(now().busy, isFalse);
+      expect(client.log, ['connect']);
     });
 
     test('never runs with a saved proxy', () async {
@@ -326,6 +384,44 @@ void main() {
       return session;
     }
 
+    test('is dropped when the next sign in reaches nobody', () async {
+      final session = await leave();
+      final data = Directory('${folder.path}/session')..createSync();
+      client
+        ..stuck = true
+        ..log.clear()
+        ..authorization = {'@type': 'authorizationStateLoggingOut'}
+        ..failure = const Unreachable();
+      final before = opened;
+      expect(await session.startSignIn(number: '+989123456789'), isFalse);
+      expect(client.log, isNot(contains('gone')));
+      expect(opened, before + 1);
+      expect(data.existsSync(), isFalse);
+      expect(File('${folder.path}/leaving').existsSync(), isFalse);
+      expect((now().direct, now().busy), (Direct.blocked, false));
+    });
+
+    for (final (stuck, words) in [
+      (false, 'is finished by the next sign in'),
+      (true, 'does not hold up the next sign in'),
+    ]) {
+      test(words, () async {
+        final session = await leave();
+        final data = Directory('${folder.path}/session')..createSync();
+        final key = await store.read(key: 'key');
+        client
+          ..stuck = stuck
+          ..log.clear()
+          ..authorization = {'@type': 'authorizationStateLoggingOut'};
+        expect(await session.startSignIn(number: '+989123456789'), isTrue);
+        expect(client.log, contains('gone'));
+        expect(client.log.last, 'setAuthenticationPhoneNumber');
+        expect(await store.read(key: 'key'), isNot(key));
+        expect(data.existsSync(), isFalse);
+        expect(File('${folder.path}/leaving').existsSync(), isFalse);
+      });
+    }
+
     test('goes on after a restart', () async {
       await leave();
       box.dispose();
@@ -363,7 +459,76 @@ void main() {
     });
   });
 
+  group('a restart in the middle of a sign in', () {
+    test('goes on with the code, also through a proxy', () async {
+      final session = await start();
+      await session.startSignIn(number: '+989123456789');
+      expect(await store.read(key: 'halfway'), isNull);
+      client.step('authorizationStateWaitCode');
+      await pumpEventQueue();
+      expect(await store.read(key: 'halfway'), isNotNull);
+      await start(
+        halfway: '1',
+        telegram: FakeClient()
+          ..authorization = {'@type': 'authorizationStateWaitCode'},
+      );
+      await until(() => now().step == 'authorizationStateWaitCode');
+      expect(client.proxies.single, isNotNull);
+      expect(now().stage, SessionStage.signingIn);
+    });
+  });
+
   group('while a connection hangs', () {
+    final other = ProxySettings.parse('socks5://127.0.0.2:1080');
+    Future<(SessionController, Future<bool>)> hang() async {
+      final session = await start();
+      client.hanging = Completer();
+      final first = session.startSignIn(number: '+989123456789');
+      await until(() => client.log.contains('connect'));
+      expect(now().busy, isTrue);
+      return (session, first);
+    }
+
+    test('another proxy can be used', () async {
+      final (session, first) = await hang();
+      expect(await session.useProxy(other), isTrue);
+      expect(await first, isFalse);
+      expect(client.proxy, other.parameters);
+      expect(now().online, isTrue);
+      expect(client.asked('setAuthenticationPhoneNumber'), isEmpty);
+    });
+
+    test('one that does not close in time holds up nothing', () async {
+      final (session, first) = await hang();
+      client.closing = Completer()
+        ..completeError(TimeoutException('slow'))
+        ..future.ignore();
+      expect(await session.useProxy(other), isTrue);
+      expect(await first, isFalse);
+      expect(client.proxy, other.parameters);
+      expect(now().online, isTrue);
+      expect(await session.removeProxy(other), isTrue);
+      expect((now().proxy, now().issue), (null, null));
+      client.closing = null;
+    });
+
+    test('another number can be sent', () async {
+      final (session, _) = await hang();
+      expect(await session.startSignIn(number: '+989000000000'), isTrue);
+      expect(
+        client.asked('setAuthenticationPhoneNumber').single['phone_number'],
+        '+989000000000',
+      );
+    });
+
+    test('it can be cancelled without an error', () async {
+      final (session, first) = await hang();
+      await session.cancel();
+      expect(await first, isFalse);
+      expect((now().busy, now().issue), (false, null));
+      expect(now().proxy, isNotNull);
+    });
+
     test('what was cancelled does not end what came after it', () async {
       final session = await start();
       client.connecting = Completer();
@@ -396,5 +561,61 @@ void main() {
     expect(now().issue, 'Too slow.');
     client.step('authorizationStateWaitPassword');
     expect(now().issue, isNull);
+  });
+
+  test('a request that gets no answer suggests a proxy', () async {
+    final session = await start(proxy: null);
+    client.answer = TimeoutException('slow');
+    expect(await session.startSignIn(number: '+12025550123'), isFalse);
+    expect(now().issue, contains('proxy'));
+    expect(now().busy, isFalse);
+  });
+
+  test('a number given up while a QR code ends is not sent', () async {
+    final session = await start();
+    client.authorization = {'@type': qrStep};
+    client.loggingOut = Completer();
+    final first = session.startSignIn(number: '+989123456789');
+    await until(() => client.log.contains('logout'));
+    await session.cancel();
+    client.authorization = {'@type': 'authorizationStateWaitPhoneNumber'};
+    client.loggingOut!.complete();
+    await first;
+    expect(client.asked('setAuthenticationPhoneNumber'), isEmpty);
+    expect(now().busy, isFalse);
+    expect(await session.startSignIn(number: '+989120000000'), isTrue);
+    expect(client.asked('setAuthenticationPhoneNumber'), hasLength(1));
+  });
+
+  test('a number is sent also after a QR code was asked for', () async {
+    final session = await start();
+    final old = client
+      ..authorization = {
+        '@type': 'authorizationStateWaitOtherDeviceConfirmation',
+        'link': 'tg://login?token=x',
+      };
+    await session.connect();
+    client = FakeClient();
+    expect(await session.startSignIn(number: '+12025550123'), isTrue);
+    expect(old.log, ['connect', 'logout', 'close']);
+    expect(client.log, ['connect', 'setAuthenticationPhoneNumber']);
+  });
+
+  test(
+    'a new number replaces one from before the connection was lost',
+    () async {
+      final session = await start();
+      client.authorization = {'@type': 'authorizationStateWaitCode'};
+      await session.startSignIn(number: '+12025550123');
+      expect(client.asked('setAuthenticationPhoneNumber'), hasLength(1));
+    },
+  );
+
+  test('qr and phone sign in send the right first request', () async {
+    final session = await start();
+    await session.startSignIn();
+    expect(client.log.last, 'requestQrCodeAuthentication');
+    await session.startSignIn(number: '+12025550123');
+    expect(client.log.last, 'setAuthenticationPhoneNumber');
   });
 }

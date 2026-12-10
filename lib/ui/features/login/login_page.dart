@@ -26,6 +26,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   /// Another request ended that step.
   bool _over = false;
 
+  /// The QR code was asked for on this page.
+  bool _scanning = false;
+
   bool _sending = false;
 
   SessionController get _session => ref.read(sessionProvider.notifier);
@@ -50,11 +53,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       if (!mounted) return;
     }
     setState(() {
+      _scanning = number == null;
       _over = _away;
     });
     _sending = number != null;
+    final sent = await _session.startSignIn(number: number);
     _sending = false;
-    if (mounted) setState(() => _away = _over = false);
+    if (sent && mounted) setState(() => _away = _over = false);
   }
 
   void _edited() {
@@ -65,7 +70,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
   void _changeNumber() {
     final now = ref.read(sessionProvider);
-    if (now.busy) return;
+    if (now.busy && now.step == qrStep) return;
     final info = now.authorization['code_info'];
     final sentTo = info is Map ? info['phone_number'] as String? : null;
     if (_entry.number.text.isEmpty && sentTo != null) {
@@ -73,13 +78,17 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     }
     setState(() {
       _phone = true;
+      _away = now.step != qrStep;
+      _scanning = false;
     });
+    if (now.step == qrStep) _session.stopScanning();
   }
 
   /// Telegram waits for an answer to something we asked for here.
   bool _waits(SessionState now) =>
       now.connected &&
       !_over &&
+      (now.step != qrStep || _scanning) &&
       !const {
         '',
         'authorizationStateWaitPhoneNumber',
@@ -95,10 +104,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       setState(() => _phone = false);
     } else if (_away) {
       setState(() => _away = false);
-    } else if (!now.busy) {
+    } else if (!now.busy || now.step != qrStep) {
       setState(() {
         _phone = false;
+        _away = now.step != qrStep;
+        _scanning = false;
       });
+      if (now.step == qrStep) _session.stopScanning();
     }
   }
 
@@ -155,7 +167,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       else
                         IconButton(
                           tooltip: 'Back',
-                          onPressed: step && now.busy ? null : _back,
+                          onPressed: step && now.busy && now.step == qrStep
+                              ? null
+                              : _back,
                           icon: const BackButtonIcon(),
                         ),
                       ShieldButton(now, onPressed: () => showProxies(context)),
@@ -178,7 +192,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     child: first
                         ? Welcome(
                             key: const ValueKey('first'),
-                            busy: now.busy,
+                            busy: now.busy && _scanning,
                             trouble: trouble,
                             onPhone: _openPhone,
                             onQr: _begin,

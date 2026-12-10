@@ -17,6 +17,7 @@ dependencies:
   just_audio: 0.10.6
   path_provider: ^2.1.5
   tdlib: 1.8.71+1
+  qr_flutter: ^4.1.0
   country_picker: ^2.0.28
   drift: ^2.35.4
 
