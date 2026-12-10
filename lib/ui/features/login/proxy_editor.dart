@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/ui/features/login/phone_number.dart';
+import 'package:gramix/ui/features/login/proxy_scanner.dart';
 
 /// The form for one proxy.
 class ProxyEditor extends StatefulWidget {
@@ -26,6 +28,7 @@ class _ProxyEditorState extends State<ProxyEditor> {
   ProxyKind? kind;
   String? error;
   bool visible = false;
+  bool importing = false;
 
   @override
   void initState() {
@@ -59,6 +62,45 @@ class _ProxyEditorState extends State<ProxyEditor> {
       setState(() => fill(proxy));
     } on Problem catch (e) {
       setState(() => error = e.message);
+    }
+  }
+
+  Future<void> import(bool camera) async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      importing = true;
+      error = null;
+    });
+    try {
+      String? text;
+      if (camera) {
+        text = await Navigator.push<String>(
+          context,
+          MaterialPageRoute(builder: (_) => const ProxyScanner()),
+        );
+      } else {
+        final image = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          requestFullMetadata: false,
+        );
+        if (image == null || !mounted) return;
+        text = await readQrImage(image.path);
+        if (text == null) {
+          throw const Problem('Choose a photo with one proxy QR code.');
+        }
+      }
+      if (mounted && text != null) readLink(text);
+    } on Problem catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error =
+              'Could not read the QR code. Try another image or paste a link.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => importing = false);
     }
   }
 
@@ -177,6 +219,16 @@ class _ProxyEditorState extends State<ProxyEditor> {
                       icon: const Icon(Icons.content_paste_rounded),
                       label: const Text('Paste'),
                     ),
+                    TextButton.icon(
+                      onPressed: importing ? null : () => import(true),
+                      icon: const Icon(Icons.qr_code_scanner),
+                      label: const Text('Scan QR'),
+                    ),
+                    TextButton.icon(
+                      onPressed: importing ? null : () => import(false),
+                      icon: const Icon(Icons.photo_outlined),
+                      label: const Text('Photo'),
+                    ),
                   ],
                 ),
               ] else ...[
@@ -235,15 +287,17 @@ class _ProxyEditorState extends State<ProxyEditor> {
                 ),
               const SizedBox(height: 16),
               FilledButton(
-                onPressed: submit,
+                onPressed: importing ? null : submit,
                 child: Text(editing ? 'Save and connect' : 'Review proxy'),
               ),
               TextButton(
-                onPressed: () => setState(() {
-                  kind = editing ? null : ProxyKind.socks;
-                  error = null;
-                  visible = false;
-                }),
+                onPressed: importing
+                    ? null
+                    : () => setState(() {
+                        kind = editing ? null : ProxyKind.socks;
+                        error = null;
+                        visible = false;
+                      }),
                 child: Text(
                   editing ? 'Import another proxy' : 'Enter details manually',
                 ),

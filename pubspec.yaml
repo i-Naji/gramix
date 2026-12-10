@@ -12,6 +12,7 @@ dependencies:
     sdk: flutter
   audio_service: ^0.18.18
   audio_session: ^0.2.2
+  camera: ^0.12.2
   flutter_riverpod: ^3.3.1
   flutter_secure_storage: ">=10.0.0 <12.0.0"
   just_audio: 0.10.6
@@ -19,6 +20,8 @@ dependencies:
   tdlib: 1.8.71+1
   qr_flutter: ^4.1.0
   country_picker: ^2.0.28
+  image_picker: ^1.2.4
+  zxing2: ^0.2.4
   drift: ^2.35.4
 
 dev_dependencies:
