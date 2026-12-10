@@ -7,6 +7,7 @@ import 'package:gramix/ui/features/login/login_parts.dart';
 import 'package:gramix/ui/features/login/phone_number.dart';
 import 'package:gramix/ui/features/login/phone_page.dart';
 import 'package:gramix/ui/features/login/welcome.dart';
+import 'package:gramix/ui/features/settings/proxy_list.dart';
 
 class LoginPage extends ConsumerStatefulWidget {
   const LoginPage({super.key, required this.onPreview});
@@ -50,7 +51,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   Future<void> _begin({String? number}) async {
     final now = ref.read(sessionProvider);
     if (now.proxy == null) {
-      if (!mounted) return;
+      if (!await mayGoDirect(context) || !mounted) return;
     }
     setState(() {
       _scanning = number == null;

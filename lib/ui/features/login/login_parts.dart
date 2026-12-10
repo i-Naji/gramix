@@ -4,6 +4,7 @@ import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/features/login/login_art.dart';
+import 'package:gramix/ui/features/settings/proxy_list.dart';
 
 /// Sizes of the login pages, from the window without the keyboard.
 class LoginSizes {
@@ -358,6 +359,8 @@ class ShieldButton extends StatelessWidget {
         ? now.direct == Direct.blocked
               ? (look.danger, 'Telegram can\'t be reached')
               : (null, 'Off')
+        : now.online
+        ? (goodColor(context), 'Connected')
         : now.busy || now.connected
         ? (look.muted, 'Connecting')
         : (look.danger, 'Not connected');
@@ -415,6 +418,7 @@ Future<void> showProxies(BuildContext context) {
             ],
           ),
           const SizedBox(height: 10),
+          const ProxyList(),
           const EndRoom(),
         ],
       ),
