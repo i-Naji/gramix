@@ -178,10 +178,17 @@ class FakeClient implements TelegramClient {
     history[chat] = {0: (songs: songs, next: 0, total: songs.length)};
   }
 
+  @override
+  List<Folder>? folders;
   final inFolder = <int, List<int>>{};
+  @override
+  Future<List<int>> folderChats(int folder) async => inFolder[folder]!;
 
   /// Null when Telegram does not answer.
   List<int>? archived = [];
+  @override
+  Future<List<int>> archivedChats() async =>
+      archived ?? (throw const Problem('no answer'));
 
   final posts = StreamController<Json>.broadcast();
 

@@ -339,6 +339,31 @@ void main() {
     });
   });
 
+  test('a folder has the songs of its chats, each once', () async {
+    await library.save(
+      [
+        song(1, unique: 'a', date: 1),
+        song(2, chat: 2, unique: 'a', date: 2),
+        song(3, chat: 3, unique: 'a', date: 3),
+        song(4, chat: 3, unique: 'b'),
+        song(5, unique: 'c', date: 5),
+      ],
+      chats: const [Chat(1, 'One'), Chat(2, 'Two'), Chat(3, 'Three')],
+    );
+    await library.saveFolders([
+      (id: 7, name: 'Music', chats: [2, 1, 1, 99]),
+      (id: 6, name: 'Work', chats: [98]),
+      (id: 5, name: 'Later', chats: [3]),
+    ]);
+    final folders = await library.folders().first;
+    expect([for (final f in folders) f.name], ['Music', 'Later']);
+    expect(folders.first.chats, {1, 2});
+    final inside = await library.page(within: const Within(folder: 7));
+    expect([for (final song in inside) song.messageId], [5, 2]);
+    await library.saveFolders([]);
+    expect(await library.folders().first, isEmpty);
+  });
+
   Future<List<int>> all(
     SongOrder order, {
     Within within = const Within(),

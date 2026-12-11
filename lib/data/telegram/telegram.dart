@@ -5,10 +5,12 @@ import 'dart:math';
 
 import 'package:tdlib/td_raw.dart' as td;
 
+import 'package:gramix/data/telegram/folders.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
 
+export 'folders.dart';
 export 'request.dart';
 export 'song.dart';
 
@@ -117,6 +119,11 @@ abstract interface class TelegramClient {
   /// Null for a secret chat.
   Future<Chat?> chat(int chatId);
 
+  /// Null until Telegram told us. See `updateChatFolders`.
+  List<Folder>? get folders;
+  Future<List<int>> folderChats(int folder);
+  Future<List<int>> archivedChats();
+
   Future<void> logout();
 
   Future<void> ended();
@@ -154,6 +161,13 @@ class Telegram implements TelegramClient {
   String connection = '';
   @override
   void Function()? changed;
+
+  @override
+  List<Folder>? folders;
+  @override
+  Future<List<int>> folderChats(int folder) => chatsIn(call, folder);
+  @override
+  Future<List<int>> archivedChats() => chatsInArchive(call);
 
   static Future<Telegram> open({
     Duration patience = const Duration(seconds: 20),

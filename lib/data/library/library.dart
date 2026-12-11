@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart' show compute, listEquals;
+import 'package:flutter/foundation.dart' show compute, listEquals, setEquals;
 import 'package:gramix/data/library/calm.dart';
 import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/library/words.dart';
@@ -24,6 +24,9 @@ typedef ChatSongs = ({
 typedef ArtistSongs = ({String name, int songs, String words});
 
 typedef Playlist = ({int id, String name, int songs, List<Song> covers});
+
+/// A chat folder, or the archive.
+typedef ChatFolder = ({int id, String name, Set<int> chats});
 
 /// [mine] is the order of a playlist, or the last added first.
 enum SongOrder {
@@ -539,6 +542,68 @@ class Library {
     }
   });
 
+  /// Replaces all folders except the archive.
+  Future<void> saveFolders(
+    List<({int id, String name, List<int> chats})> folders,
+  ) => db.transaction(() async {
+    await (db.delete(db.folders)).go();
+    await (db.delete(db.folderChats)).go();
+    await db.batch((batch) {
+      for (final (i, folder) in folders.indexed) {
+        batch
+          ..insert(
+            db.folders,
+            FoldersCompanion.insert(
+              id: Value(folder.id),
+              name: folder.name,
+              place: i,
+            ),
+          )
+          ..insertAll(db.folderChats, [
+            for (final chat in {...folder.chats})
+              FolderChatsCompanion.insert(folder: folder.id, chat: chat),
+          ]);
+      }
+    });
+  });
+
+  /// The folders with music in them, in Telegram's order.
+  Stream<List<ChatFolder>> folders() {
+    final find =
+        db.select(db.folders).join([
+            innerJoin(
+              db.folderChats,
+              db.folderChats.folder.equalsExp(db.folders.id),
+            ),
+            innerJoin(db.chats, db.chats.id.equalsExp(db.folderChats.chat)),
+          ])
+          ..where(
+            existsQuery(
+              db.select(db.songs)..where((s) => s.chat.equalsExp(db.chats.id)),
+            ),
+          )
+          ..orderBy([OrderingTerm.asc(db.folders.place)]);
+    return find
+        .watch()
+        .map((rows) {
+          final chats = <int, Set<int>>{};
+          final names = <int, String>{};
+          for (final row in rows) {
+            final folder = row.readTable(db.folders);
+            names[folder.id] = folder.name;
+            (chats[folder.id] ??= {}).add(row.readTable(db.chats).id);
+          }
+          return [
+            for (final MapEntry(key: id, value: name) in names.entries)
+              (id: id, name: name, chats: chats[id]!),
+          ];
+        })
+        .calm(
+          (a, b) =>
+              a.id == b.id && a.name == b.name && setEquals(a.chats, b.chats),
+        );
+  }
+
   Future<void> removeFrom(int playlist, Song song) async {
     await (db.delete(db.playlistSongs)..where(
           (s) => s.playlist.equals(playlist) & s.file.equals(song.uniqueId),
@@ -588,6 +653,12 @@ class Library {
       db.folderChats,
     ]),
   );
+
+  /// All chats of a folder, also those without music.
+  Stream<Set<int>> inFolder(int folder) =>
+      (db.select(db.folderChats)..where((f) => f.folder.equals(folder)))
+          .watch()
+          .map((rows) => {for (final row in rows) row.chat});
 
   Future<void> close() => db.close();
 
