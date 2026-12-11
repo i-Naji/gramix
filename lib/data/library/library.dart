@@ -660,6 +660,11 @@ class Library {
           .watch()
           .map((rows) => {for (final row in rows) row.chat});
 
+  Future<Set<int>> chatIds() async => {
+    for (final chat in await db.select(db.chats).get())
+      if (chat.older != _stranger) chat.id,
+  };
+
   Future<void> close() => db.close();
 
   /// With [listed], a folder is read by date instead of by chat.

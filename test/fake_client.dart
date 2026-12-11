@@ -167,6 +167,12 @@ class FakeClient implements TelegramClient {
   /// Search answers, by chat, words and start.
   final matches = <(int, String, int), Object>{};
 
+  @override
+  Future<List<int>> everyChat() async {
+    await listing?.future;
+    return [...chatList ?? (throw const Problem('no answer')), ...?archived];
+  }
+
   Completer<void>? listing;
 
   /// Null when Telegram does not answer.

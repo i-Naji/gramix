@@ -116,6 +116,9 @@ abstract interface class TelegramClient {
     String query = '',
   });
 
+  /// Every chat of the account, also the archived ones.
+  Future<List<int>> everyChat();
+
   /// Null for a secret chat.
   Future<Chat?> chat(int chatId);
 
@@ -264,6 +267,9 @@ class Telegram implements TelegramClient {
     bool newer = false,
     String query = '',
   }) => chatAudioPage(call, chatId, from: from, newer: newer, query: query);
+
+  @override
+  Future<List<int>> everyChat() => allChats(call);
 
   Future<int>? _me;
 
