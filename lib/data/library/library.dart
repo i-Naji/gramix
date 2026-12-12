@@ -235,6 +235,28 @@ class Library {
     );
   }
 
+  /// How many songs all chats have, and how many chats are still open.
+  Stream<({int songs, int open, int chats})> everywhere() => steady(
+    _changesOf([db.chats, db.songs]),
+    () async {
+      final row = await db
+          .customSelect(
+            'SELECT COUNT(*) AS chats, COALESCE(SUM(older = 0), 0) AS open, '
+            'COALESCE(SUM(MAX(COALESCE(total, 0), (SELECT COUNT(*) FROM songs '
+            'WHERE chat = c.id AND message > 0))), 0) AS songs '
+            'FROM chats c WHERE older IS NOT $_stranger',
+          )
+          .getSingle();
+      return (
+        songs: row.read<int>('songs'),
+        open: row.read<int>('open'),
+        chats: row.read<int>('chats'),
+      );
+    },
+    same: (a, b) => a == b,
+    rest: (_) => const Duration(seconds: 3),
+  );
+
   Stream<int> count({String query = '', Within within = const Within()}) =>
       totals(query: query, within: within).map((t) => t.songs).distinct();
 

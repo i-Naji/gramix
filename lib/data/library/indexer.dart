@@ -109,6 +109,17 @@ class Indexer {
     _show(stage);
   }
 
+  /// The open chat, which goes first.
+  int? _open;
+
+  void prefer(int chat) {
+    _open = chat;
+  }
+
+  void release(int chat) {
+    if (_open == chat) _open = null;
+  }
+
   Future<bool> _isFirst() async => (await library.point()).synced == 0;
 
   /// Secret chats, which can't be searched.
