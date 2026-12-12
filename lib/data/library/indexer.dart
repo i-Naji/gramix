@@ -39,11 +39,14 @@ class Indexer {
   static const _gap = Duration(milliseconds: 200);
   static const _breaks = [2, 10, 30, 60];
 
+  /// Posts can show up in the search a little late.
+  static const _overlap = 3600;
+
   final ValueNotifier<IndexStatus> status;
 
   Completer<void>? _stopped;
   Future<void>? _run;
-  bool _again = false;
+  bool _again = false, _first = true;
 
   Future<void> run() {
     _again = _run != null;
@@ -61,44 +64,184 @@ class Indexer {
     final stopped = _stopped = Completer<void>();
     var stage = IndexStage.failed;
     try {
+      _first = await _isFirst();
       _show(IndexStage.running);
+      var resumed = false, done = false;
+      Future<bool>? listing;
       do {
         _again = false;
-        await _chats(stopped);
-        await _pages(stopped);
-      } while (_again && !stopped.isCompleted);
+        final now = clock().millisecondsSinceEpoch ~/ 1000;
+        final point = await library.point();
+        // Listing thousands of chats is slow, so show some songs first.
+        if (point.synced == 0) {
+          await _taste(stopped);
+          await _chats(stopped, needed: true);
+        } else {
+          listing ??= _chats(
+            stopped,
+            needed: false,
+          ).then((found) => found, onError: (Object _) => false);
+        }
+        await _details(stopped);
+        if (stopped.isCompleted) break;
+        if (point.synced == 0) {
+          await library.save(
+            [],
+            point: (next: '', since: 0, started: 0, synced: now),
+          );
+        } else {
+          // A resumed run doesn't know what was posted in between.
+          resumed = point.started != 0;
+          await _pages(stopped);
+        }
+        _first = await _isFirst();
+        if (!stopped.isCompleted) _show(IndexStage.running);
+        done = true;
+        if (done && !resumed && !_again && listing != null) {
+          if (await listing) done = false;
+          listing = null;
+        }
+      } while ((resumed || _again || !done) && !stopped.isCompleted);
       stage = stopped.isCompleted ? IndexStage.idle : IndexStage.done;
-    } catch (_) {
-      // The next connection tries again.
+    } catch (error) {
       if (stopped.isCompleted) stage = IndexStage.idle;
     }
     _show(stage);
   }
 
-  Future<void> _chats(Completer<void> stopped) async {
-    final all = await _ask(stopped, client.everyChat);
-    if (all == null) return;
-    final known = await library.chatIds();
-    final found = <Chat>[];
-    for (final id in all) {
-      if (stopped.isCompleted) return;
-      if (known.contains(id)) continue;
-      final chat = await _ask(stopped, () => client.chat(id));
-      if (chat != null) found.add(chat);
+  Future<bool> _isFirst() async => (await library.point()).synced == 0;
+
+  /// Secret chats, which can't be searched.
+  final _secret = <int>{};
+
+  /// The newest songs of all chats.
+  Future<void> _taste(Completer<void> stopped) async {
+    if ((await library.chatIds()).isNotEmpty) return;
+    try {
+      final page = await _unless(
+        stopped,
+        client.audio(),
+      ).timeout(const Duration(seconds: 10));
+      final chats = <Chat>[];
+      for (final id in {for (final song in page.songs) song.chatId}) {
+        final chat = await _unless(stopped, client.chat(id));
+        if (chat != null) chats.add(chat);
+      }
+      final known = {for (final chat in chats) chat.id};
+      await library.save([
+        for (final song in page.songs)
+          if (known.contains(song.chatId)) song,
+      ], chats: chats);
+    } catch (_) {
+      // Not important, each chat is searched later.
     }
-    await library.save([], chats: found);
   }
 
-  /// Goes through the posts of all chats.
+  /// Adds new chats and says if there were any.
+  Future<bool> _chats(Completer<void> stopped, {required bool needed}) async {
+    final List<int>? all;
+    try {
+      all = await _ask(stopped, client.everyChat, tries: needed ? 4 : 1);
+    } on Problem {
+      if (needed) rethrow;
+      return false;
+    }
+    if (all == null) return false;
+    var some = false;
+    final known = await library.chatIds();
+    final found = <Chat>[];
+    for (final id in {...all}) {
+      if (known.contains(id) || _secret.contains(id)) continue;
+      try {
+        final chat = await _unless(stopped, client.chat(id));
+        chat == null ? _secret.add(id) : found.add(chat);
+      } catch (_) {
+        // The next run asks again.
+      }
+      if (stopped.isCompleted) return some;
+      if (found.length == 100) {
+        await library.save([], chats: found);
+        found.clear();
+        some = true;
+      }
+    }
+    if (found.isEmpty) return some;
+    await library.save([], chats: found);
+    return true;
+  }
+
+  /// Goes through the posts of all chats since the last run.
   Future<void> _pages(Completer<void> stopped) async {
-    var next = '';
+    var point = await library.point();
+    if (point.started == 0) {
+      point = (
+        next: '',
+        since: point.synced - _overlap,
+        started: clock().millisecondsSinceEpoch ~/ 1000,
+        synced: point.synced,
+      );
+    }
+    final titles = await library.chatIds();
+    final nameless = <int>{};
+    var restarted = false;
     while (!stopped.isCompleted) {
-      final page = await _ask(stopped, () => client.audio(offset: next));
+      final AudioPage? page;
+      try {
+        page = await _ask(
+          stopped,
+          () => client.audio(offset: point.next, minDate: point.since),
+        );
+      } on Problem {
+        // An old offset may have expired, so start this run again.
+        if (point.next.isEmpty || restarted) rethrow;
+        restarted = true;
+        point = _at(point, '');
+        continue;
+      }
       if (page == null) return;
-      await library.save(page.songs);
-      if (page.next.isEmpty || page.next == next) return;
-      next = page.next;
+      final chats = <int, Chat>{};
+      for (final id in {for (final song in page.songs) song.chatId}) {
+        if (titles.contains(id) || nameless.contains(id)) continue;
+        try {
+          final chat = await _ask(
+            stopped,
+            () async => await client.chat(id) ?? Chat(id, ''),
+            tries: 1,
+          );
+          if (chat == null) return;
+          chats[id] = chat;
+        } on Problem {
+          nameless.add(id);
+        }
+      }
+      final last = page.next.isEmpty;
+      if (!last && page.next == point.next) {
+        throw const Problem('Telegram repeats the same page.');
+      }
+      point = last
+          ? (next: '', since: 0, started: 0, synced: point.started)
+          : _at(point, page.next);
+      await library.save(page.songs, chats: chats.values, point: point);
+      titles.addAll(chats.keys);
+      if (last) return;
       await _pause(_gap, stopped);
+    }
+  }
+
+  /// Loads the kind and photo of chats that have none.
+  Future<void> _details(Completer<void> stopped) async {
+    for (final id in await library.withoutDetails()) {
+      try {
+        final chat = await _ask(
+          stopped,
+          () async => await client.chat(id) ?? Chat(id, ''),
+          tries: 1,
+        );
+        if (chat == null) return;
+        await library.describe(chat);
+      } on Problem {
+        // We may have left this chat.
+      }
     }
   }
 
@@ -137,6 +280,13 @@ class Indexer {
     return null;
   }
 
+  SyncPoint _at(SyncPoint point, String next) => (
+    next: next,
+    since: point.since,
+    started: point.started,
+    synced: point.synced,
+  );
+
   Future<T> _unless<T>(Completer<void> stopped, Future<T> answer) => Future.any(
     [answer, stopped.future.then((_) => throw const Problem('Stopped.'))],
   );
@@ -144,6 +294,10 @@ class Indexer {
   Future<void> _pause(Duration time, Completer<void> stopped) =>
       Future.any([sleep(time), stopped.future]);
 
-  void _show(IndexStage stage, {DateTime? until}) =>
-      status.value = (stage: stage, until: until);
+  void _show(IndexStage stage, {DateTime? until}) {
+    const busy = {IndexStage.running, IndexStage.waiting, IndexStage.retrying};
+    status.value = !_first && busy.contains(stage)
+        ? (stage: IndexStage.checking, until: null)
+        : (stage: stage, until: until);
+  }
 }

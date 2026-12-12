@@ -85,6 +85,24 @@ void main() {
     expect(await library.count(query: '100').first, 2);
   });
 
+  test('the place is saved together with the page', () async {
+    expect(await library.point(), Library.start);
+    const point = (next: 'abc', since: 3, started: 9, synced: 1);
+    await library.save(
+      [song(1)],
+      chats: const [Chat(1, 'Music')],
+      point: point,
+    );
+    expect(await library.point(), point);
+    expect(await library.chatIds(), {1});
+    await library.db.customStatement(
+      "CREATE TRIGGER full BEFORE INSERT ON songs BEGIN SELECT RAISE(ABORT, 'full'); END",
+    );
+    const later = (next: 'def', since: 3, started: 9, synced: 1);
+    await expectLater(library.save([song(2)], point: later), throwsA(anything));
+    expect(await library.point(), point);
+  });
+
   test('chats come with their songs, the newest first', () async {
     await library.save(
       [

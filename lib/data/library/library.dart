@@ -665,6 +665,17 @@ class Library {
       if (chat.older != _stranger) chat.id,
   };
 
+  Future<SyncPoint> point() async {
+    final row = await db.select(db.syncState).getSingleOrNull();
+    if (row == null) return start;
+    return (
+      next: row.next,
+      since: row.since,
+      started: row.started,
+      synced: row.synced,
+    );
+  }
+
   Future<void> close() => db.close();
 
   /// With [listed], a folder is read by date instead of by chat.
