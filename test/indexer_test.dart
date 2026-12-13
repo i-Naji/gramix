@@ -320,6 +320,15 @@ void main() {
       expect(client.log.last, 'history 5 50');
       expect(await library.count(within: const Within(chat: 5)).first, 3);
     });
+
+    test('is asked once in each run when Telegram refuses', () async {
+      client.history[5] = {0: const Problem('private')};
+      final job = indexer();
+      await job.run();
+      expect(job.status.value.stage, IndexStage.done);
+      expect(client.log.where((l) => l == 'history 5 0'), hasLength(1));
+      expect(await library.unfinished(), [(id: 5, from: 0)]);
+    });
   });
 
   group('the first run', () {
@@ -435,5 +444,25 @@ void main() {
       expect(client.askedPages, hasLength(2));
       expect(asked(), ['2 0', '1 0', '3 0', '4 0', '2 2', '1 8']);
     });
+  });
+
+  test('chat photos come before a long search through all posts', () async {
+    await library.save([song(1)], chats: const [Chat(1, 'Old')], whole: true);
+    threePages();
+    late Indexer job;
+    job = indexer(sleep: (_) => unawaited(job.stop()));
+    await job.run();
+    expect(client.askedPages, hasLength(1));
+    expect(await library.withoutDetails(), isEmpty);
+  });
+
+  test('asks for the kind and photo of a chat that has none', () async {
+    await library.save([song(1)], chats: const [Chat(1, 'Old')], whole: true);
+    await indexer().run();
+    final chat = (await library.chats().first).single.chat;
+    expect((chat.title, chat.kind), ('Chat 1', ChatKind.channel));
+    client.log.clear();
+    await indexer().run();
+    expect(client.log, isEmpty);
   });
 }

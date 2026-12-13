@@ -20,6 +20,9 @@ typedef ChatSongs = ({
   bool keepAll,
 });
 
+/// Where the search for older songs goes on. Done when [older] is null.
+typedef HistoryPoint = ({int chat, int from, int? older, int? total});
+
 /// [words] has every spelling of the name, one in each line.
 typedef ArtistSongs = ({String name, int songs, String words});
 
@@ -76,23 +79,68 @@ class Library {
     List<Song> songs, {
     Iterable<Chat> chats = const [],
     SyncPoint? point,
+    HistoryPoint? history,
+    bool whole = false,
   }) => db.transaction(() async {
+    final here = await _rows(songs);
+    int? total;
+    if (history != null) {
+      final row = await _chatRow(history.chat);
+      if (row == null || row.older != history.from) return;
+      total = history.total ?? row.total ?? 0;
+    } else {
+      songs = await _within(songs, here);
+    }
+    final now = {for (final s in songs) (s.chatId, s.messageId): s.uniqueId};
+    // A post can get another song.
+    final old = [
+      for (final row in here)
+        if (now[(row.chat, row.message)] case final file?
+            when file != row.uniqueId)
+          row,
+    ];
+    final files = {...now.values, for (final row in old) row.uniqueId};
     await db.batch((batch) {
-      batch
-        ..insertAllOnConflictUpdate(db.chats, [
-          for (final chat in chats)
-            ChatsCompanion.insert(
-              id: Value(chat.id),
-              title: chat.title,
-              kind: Value(chat.kind),
-              photo: Value(chat.photo),
+      for (final chat in chats) {
+        batch.insert(
+          db.chats,
+          ChatsCompanion.insert(
+            id: Value(chat.id),
+            title: chat.title,
+            kind: Value(chat.kind),
+            photo: Value(chat.photo),
+            older: Value(whole ? null : 0),
+          ),
+          onConflict: DoUpdate<$ChatsTable, ChatRow>(
+            (old) => ChatsCompanion.custom(
+              title: Variable(chat.title),
+              kind: Variable(chat.kind.index),
+              photo: Variable(chat.photo),
+              older: CaseWhenExpression(
+                cases: [
+                  CaseWhen(
+                    old.older.equals(_stranger),
+                    then: Variable<int>(whole ? null : 0),
+                  ),
+                ],
+                orElse: old.older,
+              ),
             ),
-        ])
-        ..insertAllOnConflictUpdate(db.songs, [
-          for (final song in songs) _row(song),
-        ]);
+          ),
+        );
+      }
+      batch.insertAllOnConflictUpdate(db.songs, [
+        for (final song in songs) _row(song),
+      ]);
     });
-    await _relist({for (final song in songs) song.uniqueId});
+    await _relist(files);
+    if (history != null) {
+      await (db.update(
+        db.chats,
+      )..where((c) => c.id.equals(history.chat))).write(
+        ChatsCompanion(older: Value(history.older), total: Value(total)),
+      );
+    }
     if (point != null) {
       await db
           .into(db.syncState)
@@ -110,6 +158,26 @@ class Library {
 
   Future<ChatRow?> _chatRow(int id) =>
       (db.select(db.chats)..where((c) => c.id.equals(id))).getSingleOrNull();
+
+  /// Leaves out songs that are older than what we keep of their chat.
+  Future<List<Song>> _within(List<Song> songs, List<SongRow> here) async {
+    if (songs.isEmpty) return songs;
+    final find = db.select(db.chats)
+      ..where(
+        (c) =>
+            c.id.isIn({for (final s in songs) s.chatId}) &
+            c.older.isBiggerThanValue(0),
+      );
+    final from = {for (final c in await find.get()) c.id: c.older!};
+    if (from.isEmpty) return songs;
+    final had = {for (final row in here) (row.chat, row.message)};
+    return [
+      for (final s in songs)
+        if (s.messageId >= (from[s.chatId] ?? 0) ||
+            had.contains((s.chatId, s.messageId)))
+          s,
+    ];
+  }
 
   /// Used in [Chats.older] for a chat you are not in.
   static const _stranger = -1;
@@ -676,6 +744,13 @@ class Library {
     ]),
   );
 
+  /// Chats that need a search for older songs, and where it goes on.
+  Future<List<({int id, int from})>> unfinished() async {
+    final find = db.select(db.chats)
+      ..where((c) => c.older.isBiggerOrEqualValue(0));
+    return [for (final row in await find.get()) (id: row.id, from: row.older!)];
+  }
+
   /// All chats of a folder, also those without music.
   Stream<Set<int>> inFolder(int folder) =>
       (db.select(db.folderChats)..where((f) => f.folder.equals(folder)))
@@ -756,6 +831,18 @@ class Library {
       ]).isBiggerThanValue(0);
     }
     return test;
+  }
+
+  /// The files these messages had before.
+  Future<List<SongRow>> _rows(List<Song> songs) async {
+    final byChat = <int, List<int>>{};
+    for (final song in songs) {
+      (byChat[song.chatId] ??= []).add(song.messageId);
+    }
+    return [
+      for (final MapEntry(:key, :value) in byChat.entries)
+        ...await _rowsOf(key, value),
+    ];
   }
 
   Future<List<SongRow>> _rowsOf(int chatId, List<int> messageIds) => (db.select(

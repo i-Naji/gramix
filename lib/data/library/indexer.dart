@@ -96,7 +96,7 @@ class Indexer {
         }
         _first = await _isFirst();
         if (!stopped.isCompleted) _show(IndexStage.running);
-        done = true;
+        done = resumed || await _histories(stopped);
         if (done && !resumed && !_again && listing != null) {
           if (await listing) done = false;
           listing = null;
@@ -111,16 +111,23 @@ class Indexer {
 
   /// The open chat, which goes first.
   int? _open;
+  bool _turnTo = false;
 
   void prefer(int chat) {
     _open = chat;
+    _turnTo = true;
   }
 
   void release(int chat) {
     if (_open == chat) _open = null;
   }
 
-  Future<bool> _isFirst() async => (await library.point()).synced == 0;
+  Future<bool> _isFirst() async =>
+      (await library.point()).synced == 0 ||
+      (await library.unfinished()).any((chat) => chat.from == 0);
+
+  /// The place of each chat in Telegram's list.
+  Map<int, int> _places = const {};
 
   /// Secret chats, which can't be searched.
   final _secret = <int>{};
@@ -159,6 +166,7 @@ class Indexer {
     }
     if (all == null) return false;
     var some = false;
+    _places = {for (final (i, id) in all.indexed) id: i};
     final known = await library.chatIds();
     final found = <Chat>[];
     for (final id in {...all}) {
@@ -255,6 +263,54 @@ class Indexer {
       }
     }
   }
+
+  /// Finds older songs, a page of each chat in turn. False when stopped.
+  Future<bool> _histories(Completer<void> stopped) async {
+    final refused = <int>{};
+    while (true) {
+      final chats = [
+        for (final chat in await library.unfinished())
+          if (!refused.contains(chat.id)) chat,
+      ]..sort((a, b) => _place(a).compareTo(_place(b)));
+      if (chats.isEmpty) return true;
+      _turnTo = false;
+      for (final (:id, :from) in chats) {
+        if (stopped.isCompleted || _again) return false;
+        if (_turnTo) break;
+        final ChatAudioPage? page;
+        try {
+          page = await _ask(
+            stopped,
+            () => client.chatAudio(id, from: from),
+            tries: 1,
+          );
+        } on Problem {
+          // We may have left this chat.
+          refused.add(id);
+          continue;
+        }
+        if (page == null) return false;
+        if (page.next == from && from != 0) refused.add(id);
+        await library.save(
+          page.songs,
+          history: (
+            chat: id,
+            from: from,
+            older: page.next == 0 ? null : page.next,
+            total: page.total,
+          ),
+        );
+        await _pause(_gap, stopped);
+        if (id == _open) break;
+      }
+    }
+  }
+
+  /// Chats without a first page come before all others.
+  int _place(({int id, int from}) chat) => chat.id == _open
+      ? -1
+      : (_places[chat.id] ?? _places.length) +
+            (chat.from == 0 ? 0 : _places.length + 1);
 
   /// Asks until there is an answer. Only refusals count towards [tries].
   Future<T?> _ask<T>(

@@ -436,6 +436,16 @@ void main() {
         s.title,
     ];
 
+    test('is kept when you like it, but its chat is not', () async {
+      library.meet(far);
+      await library.like(found, true);
+      expect(await liked(), ['Pine']);
+      expect((await library.copies('p')).single.chat.title, 'Far Radio');
+      expect(await library.chats().first, isEmpty);
+      expect(await library.unfinished(), isEmpty);
+      expect(await library.chatIds(), isEmpty);
+    });
+
     test('goes again when you no longer want it', () async {
       library.meet(far);
       final list = await library.addPlaylist('Trip');
@@ -464,6 +474,16 @@ void main() {
       expect((await library.copies('p')).single.chat.title, 'Far Radio');
       expect(await library.withoutDetails(), isEmpty);
       expect(await library.chats().first, isEmpty);
+    });
+
+    test('is one of many once you join', () async {
+      library.meet(far);
+      await library.like(found, true);
+      await library.save([song(8, chat: far.id)], chats: const [far]);
+      expect((await library.chats().first).single.songs, 2);
+      expect(await library.unfinished(), [(id: far.id, from: 0)]);
+      await library.like(found, false);
+      expect(await keys(), hasLength(2));
     });
 
     test('from a profile never takes the place of another', () async {
