@@ -127,6 +127,9 @@ abstract interface class TelegramClient {
   Future<List<int>> folderChats(int folder);
   Future<List<int>> archivedChats();
 
+  /// New, edited and deleted messages, from all chats.
+  Stream<Json> get messageUpdates;
+
   Future<void> logout();
 
   Future<void> ended();
@@ -145,9 +148,22 @@ Json? declineCheck(Json event) => switch (event['@type']) {
 };
 
 class Telegram implements TelegramClient {
+  static const _postTypes = {
+    'updateNewMessage',
+    'updateMessageSendSucceeded',
+    'updateMessageSendFailed',
+    'updateMessageContent',
+    'updateMessageInteractionInfo',
+    'updateDeleteMessages',
+    'updateChatFolders',
+    'updateChatAddedToList',
+    'updateChatRemovedFromList',
+  };
+
   /// Updates we need. All others are dropped before they are decoded.
   static const wanted = {
     'updateFile',
+    ..._postTypes,
     'updateApplicationVerificationRequired',
     'updateApplicationRecaptchaVerificationRequired',
   };
@@ -156,6 +172,7 @@ class Telegram implements TelegramClient {
   final td.TdClient client;
   StreamSubscription<Json>? _updates;
   final _files = StreamController<Json>.broadcast();
+  final _posts = StreamController<Json>.broadcast();
   @override
   Json authorization = {};
   @override
@@ -198,6 +215,15 @@ class Telegram implements TelegramClient {
         tg.changed?.call();
       } else if (event['@type'] == 'updateFile') {
         tg._files.add(event['file'] as Json);
+      } else if (_postTypes.contains(event['@type'])) {
+        if (event['@type'] == 'updateChatFolders') {
+          tg.folders = foldersFrom(event);
+        }
+        if (event['chat_list'] == null || movesArchive(event)) {
+          tg._posts.add(event);
+        }
+      } else if (declineCheck(event) case final answer?) {
+        unawaited(tg.call(answer).then((_) {}, onError: (Object _) {}));
       }
     });
     return tg;
@@ -244,6 +270,7 @@ class Telegram implements TelegramClient {
     changed = null;
     await _updates?.cancel();
     await _files.close();
+    await _posts.close();
     await client.close().timeout(const Duration(seconds: 12));
   }
 
@@ -284,6 +311,9 @@ class Telegram implements TelegramClient {
       rethrow;
     }
   }
+
+  @override
+  Stream<Json> get messageUpdates => _posts.stream;
 }
 
 Json loginRequest(String state, String value) => switch (state) {

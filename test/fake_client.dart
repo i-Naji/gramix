@@ -197,6 +197,8 @@ class FakeClient implements TelegramClient {
       archived ?? (throw const Problem('no answer'));
 
   final posts = StreamController<Json>.broadcast();
+  @override
+  Stream<Json> get messageUpdates => posts.stream;
 
   Song? fresh;
 

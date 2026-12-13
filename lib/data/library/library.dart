@@ -72,6 +72,9 @@ class Library {
   Library(this.db);
   final LibraryDb db;
 
+  /// Posts deleted since the start. A late page may still hold them.
+  final _gone = <(int, int)>{};
+
   static const SyncPoint start = (next: '', since: 0, started: 0, synced: 0);
 
   /// Adds or updates [songs], and saves [point] in the same transaction.
@@ -81,7 +84,16 @@ class Library {
     SyncPoint? point,
     HistoryPoint? history,
     bool whole = false,
+    bool back = false,
   }) => db.transaction(() async {
+    if (back) {
+      _gone.removeAll([for (final s in songs) (s.chatId, s.messageId)]);
+    } else if (_gone.isNotEmpty) {
+      songs = [
+        for (final s in songs)
+          if (!_gone.contains((s.chatId, s.messageId))) s,
+      ];
+    }
     final here = await _rows(songs);
     int? total;
     if (history != null) {
@@ -259,6 +271,22 @@ class Library {
       ..where(db.songs.chat.equals(chat));
     return min(0, (await find.getSingle()).read(lowest) ?? 0) - 1;
   }
+
+  Future<void> remove(int chatId, List<int> messageIds) => db.transaction(
+    () async {
+      messageIds = [
+        for (final id in messageIds)
+          if (id > 0) id,
+      ];
+      _gone.addAll([for (final id in messageIds) (chatId, id)]);
+      final old = await _rowsOf(chatId, messageIds);
+      if (old.isEmpty) return;
+      await (db.delete(
+        db.songs,
+      )..where((s) => s.chat.equals(chatId) & s.message.isIn(messageIds))).go();
+      await _relist({for (final row in old) row.uniqueId});
+    },
+  );
 
   /// Songs after [after].
   Future<List<Song>> page({
@@ -772,6 +800,20 @@ class Library {
       synced: row.synced,
     );
   }
+
+  Future<void> clear() => db.transaction(() async {
+    await db.delete(db.songs).go();
+    await db.delete(db.chats).go();
+    await db.delete(db.likes).go();
+    await db.delete(db.plays).go();
+    await db.delete(db.listens).go();
+    await db.delete(db.playlists).go();
+    await db.delete(db.playlistSongs).go();
+    await db.delete(db.folders).go();
+    await db.delete(db.folderChats).go();
+    await db.delete(db.downloads).go();
+    await db.delete(db.syncState).go();
+  });
 
   Future<void> close() => db.close();
 

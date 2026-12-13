@@ -60,6 +60,17 @@ void main() {
     expect(second.key, '1:1');
   });
 
+  test('of several copies only the newest is listed', () async {
+    await library.save([song(1, unique: 'same', date: 10)]);
+    await library.save([song(9, chat: 2, unique: 'same', date: 20)]);
+    await library.save([song(5, chat: 3, unique: 'same', date: 15)]);
+    expect(await keys(), ['2:9']);
+    expect(await library.count().first, 1);
+    expect(await keys(chat: 1), ['1:1']);
+    await library.remove(2, [9]);
+    expect(await keys(), ['3:5']);
+  });
+
   test('songs without a file id are never treated as copies', () async {
     await library.save([song(1, unique: ''), song(2, unique: '')]);
     expect(await keys(), hasLength(2));
@@ -101,6 +112,38 @@ void main() {
     const later = (next: 'def', since: 3, started: 9, synced: 1);
     await expectLater(library.save([song(2)], point: later), throwsA(anything));
     expect(await library.point(), point);
+  });
+
+  test('clear leaves nothing', () async {
+    await library.save(
+      [song(1)],
+      chats: const [Chat(1, 'Music')],
+      point: (next: 'x', since: 1, started: 1, synced: 1),
+    );
+    await library.clear();
+    expect(await keys(), isEmpty);
+    expect(await library.chatIds(), isEmpty);
+    expect(await library.point(), Library.start);
+  });
+
+  test('count follows changes', () async {
+    final counts = <int>[];
+    final sub = library.count().listen(counts.add);
+    addTearDown(sub.cancel);
+    await pumpEventQueue();
+    await library.save([song(1), song(2)]);
+    await pumpEventQueue();
+    await library.remove(1, [1]);
+    await pumpEventQueue();
+    expect(counts, [0, 2, 1]);
+  });
+
+  test('a song deleted while its page was loading stays away', () async {
+    await library.remove(1, [2]);
+    await library.save([song(1), song(2)]);
+    expect(await keys(), ['1:1']);
+    await library.save([song(2)], back: true);
+    expect(await keys(), ['1:2', '1:1']);
   });
 
   test('chats come with their songs, the newest first', () async {
@@ -511,6 +554,18 @@ void main() {
       expect(a.key, isNot(b.key));
       expect(a.key, song(0, chat: 5, unique: 'a').key);
       expect(song(-1, unique: '').key, isNot(song(-2, unique: '').key));
+    });
+
+    test('keeps its own post, also when you have a copy', () async {
+      final copy = song(1, chat: 1, unique: 'p', title: 'Copy', date: 1);
+      final far = song(8, chat: 5, unique: 'p', title: 'Far', date: 9);
+      await library.save([copy], chats: const [Chat(1, 'Mine')]);
+      await library.like(far, true);
+      expect(await liked(), ['Far']);
+      await library.remove(1, [1]);
+      expect(await liked(), ['Far']);
+      await library.like(far, false);
+      expect(await library.page(), isEmpty);
     });
 
     test('leaves your own copy in the lists when it goes', () async {

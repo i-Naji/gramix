@@ -351,6 +351,7 @@ void main() {
     Future<int> kept(int id) => library.count(within: Within(chat: id)).first;
 
     setUp(() async {
+      await library.clear();
       chat(1, 9);
       chat(2, 3);
       chat(3, 1);
