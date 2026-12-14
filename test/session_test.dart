@@ -1039,6 +1039,35 @@ void main() {
       expect(audio.speed.value, 1.5);
     });
 
+    test('an expired account has no player to bring back either', () async {
+      await before();
+      opening = Completer();
+      await start(proxy: null, data: folder);
+      await until(() => audio.mediaItem.value != null);
+      final old = audio.closed!;
+      await audio.stop();
+      opening!.complete();
+      await until(() => now().library == null);
+      await pumpEventQueue();
+      audio.bringBack(old);
+      expect(audio.mediaItem.value, isNull);
+    });
+
+    test('an account that left has no player to bring back', () async {
+      await before();
+      final session = await start(
+        proxy: null,
+        telegram: signedIn(),
+        data: folder,
+      );
+      await until(() => audio.mediaItem.value != null);
+      final old = audio.closed!;
+      await audio.stop();
+      expect(await session.signOut(), isTrue);
+      audio.bringBack(old);
+      expect(audio.mediaItem.value, isNull);
+    });
+
     test('a sign out that was cut off is finished first', () async {
       await before();
       final songs = File('${folder.path}/songs/a.mp3')

@@ -662,6 +662,73 @@ void main() {
     expect(player.position.inSeconds, 33);
   });
 
+  test('a closed player comes back with its shuffle and its list', () async {
+    final asked = <bool>[];
+    await audio.playAll(
+      shelf.songs('ABC'),
+      shuffle: true,
+      source: (after, {required shuffled, required backwards}) async {
+        asked.add(shuffled);
+        return const [];
+      },
+    );
+    await settle();
+    player.position = const Duration(seconds: 31);
+    final old = audio.closed!;
+    await audio.stop();
+    expect(audio.closed, isNull);
+    asked.clear();
+    audio.bringBack(old);
+    await settle();
+    expect(audio.playQueue.value.shuffled, isTrue);
+    expect(audio.place.inSeconds, 31);
+    expect(asked, contains(true));
+    expect(player.playing, isFalse);
+  });
+
+  test(
+    'a cleared queue comes back with its list, on the song of now',
+    () async {
+      var asked = 0;
+      await audio.playAll(
+        shelf.songs('ABCD'),
+        source: (after, {required shuffled, required backwards}) async {
+          asked++;
+          return const [];
+        },
+      );
+      await settle();
+      final old = audio.closed!;
+      await audio.skipToNext();
+      await settle();
+      await audio.clearNext();
+      expect(audio.playQueue.value.skipNext(), isNull);
+      asked = 0;
+      audio.putBack(old);
+      await settle();
+      expect((title(), asked), ('B', 1));
+      expect(
+        [for (final e in audio.playQueue.value.entries) e.item.song.title],
+        ['A', 'B', 'C', 'D'],
+      );
+      expect(player.playing, isTrue);
+    },
+  );
+
+  test('undo leaves another list and a new shuffle alone', () async {
+    await start('ABC');
+    final old = audio.closed!;
+    await audio.clearNext();
+    await audio.setShuffleMode(AudioServiceShuffleMode.all);
+    audio.putBack(old);
+    expect(audio.playQueue.value.shuffled, isTrue);
+    expect(audio.playQueue.value.entries, hasLength(1));
+    await start('XYZ');
+    audio.putBack(old);
+    expect(title(), 'X');
+    expect(audio.playQueue.value.entries.last.item.song.title, isNot('C'));
+  });
+
   test('headphones that go during a load hold back the song', () async {
     final slow = Completer<Duration?>();
     player.loads.add(slow);

@@ -79,6 +79,22 @@ class _Part {
   }
 }
 
+/// A player that was closed, with everything to bring it back.
+typedef Closed = ({
+  PlayQueue<Playable> queue,
+  SongSource? source,
+  SongList? list,
+  Song? end,
+  Song? here,
+  bool backwards,
+  Set<String> heard,
+  Set<String> given,
+  Duration place,
+  Uri? cover,
+  int owner,
+  int start,
+});
+
 /// Plays the queue. The player holds the current song and the next one.
 class Playback extends BaseAudioHandler {
   Playback({
@@ -286,6 +302,8 @@ class Playback extends BaseAudioHandler {
   /// Songs an ordered list has given us already.
   final _given = <String>{};
 
+  int _starts = 0;
+
   /// Grows whenever the list changes, so late answers can be ignored.
   int _list = 0;
 
@@ -399,6 +417,7 @@ class Playback extends BaseAudioHandler {
   }) async {
     if (items.isEmpty) return;
     _failures = 0;
+    _starts++;
     _follows(source, items.last.song, list);
     _given.addAll([for (final item in items) item.song.key]);
     await _open(
@@ -408,6 +427,58 @@ class Playback extends BaseAudioHandler {
         shuffle: shuffle,
       ).withWaitingOf(_queue.value).withRepeat(_queue.value.repeat),
     );
+  }
+
+  /// What [bringBack] needs after a [stop].
+  Closed? get closed {
+    if (_queue.value.current == null) return null;
+    return (
+      queue: _queue.value,
+      source: _source,
+      list: _named,
+      end: _end,
+      here: _here,
+      backwards: _backwards,
+      heard: {..._heard},
+      given: {..._given},
+      place: _position,
+      cover: mediaItem.value?.artUri,
+      owner: _owner,
+      start: _starts,
+    );
+  }
+
+  int _owner = 0;
+
+  void forgetClosed() => _owner++;
+
+  void bringBack(Closed old) {
+    if (mediaItem.value != null || old.owner != _owner) return;
+    _follows(old.source, old.end, old.list);
+    _here = old.here;
+    _backwards = old.backwards;
+    _heard.addAll(old.heard);
+    _given.addAll(old.given);
+    _resumeAt = old.place;
+    _queue.value = old.queue;
+    _show(old.queue.current!, cover: old.cover);
+    _publish();
+  }
+
+  /// Undoes a change to the queue.
+  void putBack(Closed old) {
+    final now = _queue.value.current;
+    if (now == null || old.owner != _owner) return;
+    if (old.start != _starts) return;
+    if (old.queue.shuffled != _queue.value.shuffled) return;
+    if (!old.queue.entries.any((e) => e.id == now.id)) return;
+    final heard = {..._heard, ...old.heard};
+    _follows(old.source, old.end, old.list);
+    _here = old.here;
+    _backwards = old.backwards;
+    _heard.addAll(heard);
+    _given.addAll(old.given);
+    _edit(old.queue.jumpTo(now.id).withRepeat(_queue.value.repeat));
   }
 
   /// Pauses for a call or unplugged headphones, also during a load.

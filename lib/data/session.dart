@@ -821,6 +821,7 @@ class SessionController extends Notifier<SessionState> {
       );
     }
     final audio = library == null ? null : ref.read(playbackProvider);
+    audio?.forgetClosed();
     await library?.close();
     await audio?.stop();
     await _deleteAccount();
@@ -861,6 +862,7 @@ class SessionController extends Notifier<SessionState> {
     var told = true;
     final ended = Completer<void>();
     if (leaves) {
+      audio.forgetClosed();
       _ending = ended.future;
     }
     try {
