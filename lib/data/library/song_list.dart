@@ -32,6 +32,10 @@ class SongList {
         artist: j['artist'] as String?,
         liked: j['liked'] == true,
         saved: j['saved'] == true,
+        smart: switch (j['smart']) {
+          final String name => Smart.values.byName(name),
+          _ => null,
+        },
       ),
       query: j['query'] as String? ?? '',
       order: SongOrder.values.byName(j['order'] as String),
@@ -56,6 +60,7 @@ class SongList {
           'artist': ?within.artist,
           if (within.liked) 'liked': true,
           if (within.saved) 'saved': true,
+          'smart': ?within.smart?.name,
           if (query.isNotEmpty) 'query': query,
           'order': order.name,
         };

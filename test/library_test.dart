@@ -417,6 +417,20 @@ void main() {
       }
     });
 
+    test('by how often you listened', () async {
+      for (final message in [2, 2, 4]) {
+        await library.listened(song(message));
+      }
+      expect(await ids(SongOrder.plays), [2, 4, 5, 3, 1]);
+      expect(
+        await ids(
+          SongOrder.plays,
+          within: const Within(smart: Smart.mostPlayed),
+        ),
+        [2, 4],
+      );
+    });
+
     test('liked songs start with the last one you liked', () async {
       await library.like(song(4), true, at: 10);
       await library.like(song(1), true, at: 20);
@@ -425,6 +439,39 @@ void main() {
         4,
       ]);
     });
+  });
+
+  test('forgotten songs are favourites you have not played for long', () async {
+    const day = 86400;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await library.save([for (var i = 1; i < 6; i++) song(i)]);
+    await library.like(song(1), true, at: now - 90 * day);
+    await library.like(song(2), true, at: now - 90 * day);
+    await library.played(song(2), at: now - day);
+    await library.like(song(3), true);
+    for (var i = 0; i < 3; i++) {
+      await library.listened(song(4), at: now - (80 - i) * day);
+    }
+    await library.played(song(4), at: now - 78 * day);
+    await library.listened(song(5), at: now - 90 * day);
+    final found = await library.page(
+      within: const Within(smart: Smart.forgotten),
+    );
+    expect({for (final song in found) song.messageId}, {1, 4});
+  });
+
+  test('popular songs were posted this month and seen by many', () async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    Fame seen(int views) => (views: views, reactions: 0, emoji: '');
+    await library.save([
+      song(1, date: now - 90 * 86400, fame: seen(900)),
+      song(2, date: now - 9000, fame: seen(10)),
+      song(3, date: now - 9001, fame: seen(20)),
+      song(4, date: now),
+    ]);
+    const popular = Within(smart: Smart.popular);
+    final found = await library.page(within: popular, order: popular.order);
+    expect([for (final song in found) song.messageId], [3, 2]);
   });
 
   test('a playlist keeps the order you give it', () async {

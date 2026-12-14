@@ -32,6 +32,8 @@ typedef Playlist = ({int id, String name, int songs, List<Song> covers});
 /// A chat folder, or the archive.
 typedef ChatFolder = ({int id, String name, Set<int> chats});
 
+enum Smart { mostPlayed, forgotten, popular }
+
 /// [mine] is the order of a playlist, or the last added first.
 enum SongOrder {
   mine,
@@ -54,8 +56,11 @@ class Within {
     this.artist,
     this.playlist,
     this.folder,
+    this.smart,
   });
   final int? chat, playlist, folder;
+
+  final Smart? smart;
 
   final bool liked, saved;
   final String? artist;
@@ -64,7 +69,15 @@ class Within {
   bool get isMine => liked || saved || playlist != null;
 
   /// Whether songs from archived chats are included.
-  bool get _hasAll => isMine;
+  bool get _hasAll =>
+      isMine || smart == Smart.mostPlayed || smart == Smart.forgotten;
+
+  SongOrder get order => switch (smart) {
+    _ when isMine => SongOrder.mine,
+    Smart.mostPlayed || Smart.forgotten => SongOrder.plays,
+    Smart.popular => SongOrder.views,
+    null => SongOrder.newest,
+  };
 }
 
 typedef Totals = ({int songs, Duration length});
@@ -560,6 +573,7 @@ class Library {
         if (within.liked) db.likes,
         if (within.saved) db.downloads,
         if (within.playlist != null) db.playlistSongs,
+        if (within.smart != null) ...[db.listens, db.likes, db.plays],
       ]),
       () async {
         final row = await find.getSingle();
@@ -1056,6 +1070,7 @@ class Library {
           ..where(db.playlistSongs.playlist.equals(playlist)),
       );
     }
+    if (within.smart case final smart?) test &= _isSmart(smart);
     for (final word in words(query).split(' ')) {
       if (word.isEmpty) continue;
       test &= FunctionCallExpression<int>('instr', [
@@ -1065,6 +1080,27 @@ class Library {
     }
     return test;
   }
+
+  static const _month = 30 * 86400;
+
+  Expression<bool> _isSmart(Smart smart) => switch (smart) {
+    Smart.mostPlayed => CustomExpression(
+      'songs.unique_id IN (SELECT file FROM listens)',
+      watchedTables: [db.listens],
+    ),
+    // Liked or often played, but not in the last two months.
+    Smart.forgotten => CustomExpression(
+      'songs.unique_id IN ('
+      'SELECT file FROM likes WHERE date < ${_now - 2 * _month} UNION '
+      'SELECT file FROM listens GROUP BY file HAVING COUNT(*) >= 3) '
+      'AND songs.unique_id NOT IN '
+      '(SELECT file FROM plays WHERE at > ${_now - 2 * _month})',
+      watchedTables: [db.likes, db.listens, db.plays],
+    ),
+    Smart.popular => CustomExpression(
+      'songs.views > 0 AND songs.date > ${_now - _month}',
+    ),
+  };
 
   /// The files these messages had before.
   Future<List<SongRow>> _rows(List<Song> songs) async {

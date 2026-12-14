@@ -27,6 +27,7 @@ String orderKey(Within within) => [
     Within(:final folder?) => 'folder $folder',
     Within(:final playlist?) => 'playlist $playlist',
     Within(:final artist?) => 'artist ${artistKey(artist)}',
+    Within(:final smart?) => smart.name,
     Within(liked: true) => 'liked',
     Within(saved: true) => 'saved',
     _ => 'all',
