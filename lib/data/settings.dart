@@ -13,6 +13,8 @@ final glassProvider = Provider<bool>(
   (ref) => ref.watch(settingsProvider.select((s) => s['glass'] != false)),
 );
 
+String speedKey(int chat) => 'speed $chat';
+
 class Settings extends Notifier<Map<String, Object?>> {
   Future<bool> _saving = Future.value(true);
   late Future<void> _loaded;

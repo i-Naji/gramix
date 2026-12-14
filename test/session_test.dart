@@ -1,19 +1,25 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
 // ignore: depend_on_referenced_packages
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/data/library/indexer.dart';
+import 'package:gramix/data/library/library.dart';
+import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/session.dart';
+import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 
 import 'fake_client.dart';
 import 'fake_player.dart';
+import 'songs.dart';
 
 const link = 'socks5://127.0.0.1:1080';
 
@@ -60,6 +66,26 @@ class _Order extends TestFlutterSecureStoragePlatform {
   }
 }
 
+/// A file that doesn't open the first few times.
+class _Shut extends Library {
+  _Shut(super.db);
+  static int times = 0;
+  bool closed = false;
+
+  @override
+  Future<SyncPoint> point() async {
+    if (times == 0) return super.point();
+    times--;
+    throw Exception('full');
+  }
+
+  @override
+  Future<void> close() {
+    closed = true;
+    return super.close();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const store = FlutterSecureStorage();
@@ -68,6 +94,8 @@ void main() {
   late ProviderContainer box;
   late Playback audio;
   late Directory folder;
+  late File base;
+  late List<Library> libraries;
 
   Completer<void>? opening;
   tearDown(() => opening = null);
@@ -102,6 +130,8 @@ void main() {
         }
       });
     }
+    base = File('${folder.path}/library.sqlite');
+    libraries = [];
     box = ProviderContainer(
       overrides: [
         playbackProvider.overrideWithValue(audio),
@@ -109,6 +139,11 @@ void main() {
         foldersProvider.overrideWithValue(
           () async => (data: folder.path, cache: folder.path),
         ),
+        libraryOpenerProvider.overrideWithValue((folder) {
+          final library = _Shut(LibraryDb(NativeDatabase(base)));
+          libraries.add(library);
+          return library;
+        }),
         telegramOpenerProvider.overrideWithValue(() async {
           await opening?.future;
           opened++;
@@ -375,6 +410,7 @@ void main() {
       final session = await start();
       await session.connect();
       client.step('authorizationStateReady');
+      await until(() => now().library != null);
       client.loggingOut = Completer();
       final wait = session.signOut();
       expect(now().leaving, isTrue);
@@ -399,6 +435,15 @@ void main() {
       expect(data.existsSync(), isFalse);
       expect(File('${folder.path}/leaving').existsSync(), isFalse);
       expect((now().direct, now().busy), (Direct.blocked, false));
+    });
+
+    test('still takes the account off the phone', () async {
+      await leave();
+      expect((now().library, now().leaving), (null, false));
+      expect(now().stage, SessionStage.signedOut);
+      expect(base.existsSync(), isFalse);
+      expect(await store.read(key: 'key'), isNotNull);
+      expect(File('${folder.path}/leaving').existsSync(), isTrue);
     });
 
     for (final (stuck, words) in [
@@ -475,6 +520,16 @@ void main() {
       await until(() => now().step == 'authorizationStateWaitCode');
       expect(client.proxies.single, isNotNull);
       expect(now().stage, SessionStage.signingIn);
+    });
+
+    test('is over once the account is open', () async {
+      await start(halfway: '1');
+      await until(() => now().online);
+      client.step('authorizationStateWaitCode');
+      client.step('authorizationStateReady');
+      await until(() => now().library != null);
+      expect(await store.read(key: 'halfway'), isNull);
+      await box.read(sessionProvider.notifier).disconnect();
     });
   });
 
@@ -617,5 +672,465 @@ void main() {
     expect(client.log.last, 'requestQrCodeAuthentication');
     await session.startSignIn(number: '+12025550123');
     expect(client.log.last, 'setAuthenticationPhoneNumber');
+  });
+
+  group('staying offline', () {
+    test('the next launch stays offline too', () async {
+      await start(proxy: null, held: '1');
+      expect((opened, now().direct), (0, Direct.unknown));
+    });
+
+    test('a proxy that did not answer is still there next time', () async {
+      final session = await start(proxy: null, held: '1');
+      client.failure = const Problem('Proxy unavailable.');
+      expect(await session.useProxy(ProxySettings.parse(link)), isFalse);
+      expect(await store.read(key: 'proxy'), ProxySettings.parse(link).link);
+    });
+  });
+
+  group('library', () {
+    Future<SessionController> ready() async {
+      final session = await start();
+      client.authorization = {'@type': 'authorizationStateReady'};
+      client.has([song(2), song(1)]);
+      await session.connect();
+      await until(() => now().library?.status.value.stage == IndexStage.done);
+      return session;
+    }
+
+    test('fills once signed in, and not before', () async {
+      final session = await start();
+      client.has([song(1)]);
+      await session.connect();
+      await pumpEventQueue();
+      expect(now().library, isNull);
+      expect(client.log, isNot(contains('history 1 0')));
+      client.step('authorizationStateReady');
+      await until(() => now().library?.status.value.stage == IndexStage.done);
+      expect(client.log.where((l) => l == 'history 1 0'), hasLength(1));
+      await session.disconnect();
+    });
+
+    test('disconnect keeps the songs on screen', () async {
+      final session = await ready();
+      await session.disconnect();
+      expect(now().stage, SessionStage.offline);
+      expect(await now().library!.library.count().first, 2);
+      await session.connect();
+      expect(now().stage, SessionStage.ready);
+      expect(libraries, hasLength(1));
+    });
+
+    test('disconnect does not wait for a page', () async {
+      final session = await ready();
+      await session.disconnect();
+      client.paging = Completer();
+      await session.connect();
+      await until(() => client.askedPages.length == 1);
+      await session.disconnect().timeout(const Duration(seconds: 2));
+      expect(now().stage, SessionStage.offline);
+    });
+
+    test('sign out deletes it', () async {
+      final session = await ready();
+      expect(base.existsSync(), isTrue);
+      await session.signOut();
+      expect(base.existsSync(), isFalse);
+    });
+
+    test('a new sign in waits until the last account is gone', () async {
+      final session = await ready();
+      client.closing = Completer();
+      client.step('authorizationStateClosed');
+      int connects() => client.log.where((l) => l == 'connect').length;
+      final before = connects();
+      client.authorization = {'@type': 'authorizationStateWaitPhoneNumber'};
+      final next = session.connect();
+      await until(() => client.log.contains('close'));
+      await pumpEventQueue();
+      expect(connects(), before);
+      client.closing!.complete();
+      client.closing = null;
+      await next;
+      expect(connects(), before + 1);
+      expect(base.existsSync(), isFalse);
+      await session.disconnect();
+    });
+
+    test('a second sign out does not wait for the first forever', () async {
+      final session = await start(proxy: null);
+      await until(() => session.client != null);
+      client.step('authorizationStateReady');
+      await until(() => now().library != null);
+      client.closing = Completer();
+      client.step('authorizationStateClosed');
+      await until(() => client.log.contains('close'));
+      final check = session.checkDirect();
+      final out = session.signOut();
+      await pumpEventQueue();
+      client.closing!.complete();
+      client.closing = null;
+      await Future.wait([check, out]).timeout(const Duration(seconds: 3));
+      expect(now().stage, SessionStage.signedOut);
+    });
+
+    test('the end of an account does not free a new sign in', () async {
+      final session = await ready();
+      client.closing = Completer();
+      client.step('authorizationStateClosed');
+      client.authorization = {'@type': 'authorizationStateWaitPhoneNumber'};
+      client.connecting = Completer();
+      final next = session.connect();
+      await until(() => client.log.contains('close'));
+      client.closing!.complete();
+      client.closing = null;
+      await until(() => client.log.last == 'connect');
+      await pumpEventQueue();
+      expect(now().busy, isTrue);
+      client.connecting!.complete(1);
+      expect(await next, isTrue);
+      await session.disconnect();
+    });
+
+    test(
+      'sign out forgets how lists were sorted and how fast chats play',
+      () async {
+        final session = await ready();
+        final settings = box.read(settingsProvider.notifier);
+        await settings.set('posts', true);
+        await settings.set('order chat 1', 'views');
+        await settings.set(speedKey(1), 1.5);
+        final file = File('${folder.path}/settings.json');
+        expect(file.readAsStringSync(), contains('speed 1'));
+        await session.signOut();
+        expect(file.readAsStringSync(), '{"posts":true}');
+      },
+    );
+
+    test('sign out works offline too', () async {
+      final session = await ready();
+      await session.disconnect();
+      final data = Directory('${folder.path}/session')..createSync();
+      final media = Directory('${folder.path}/media')..createSync();
+      final saved = File('${folder.path}/songs/a.mp3')
+        ..createSync(recursive: true);
+      expect(await session.signOut(), isTrue);
+      expect(saved.existsSync(), isFalse);
+      expect(client.log, isNot(contains('logout')));
+      expect(base.existsSync(), isFalse);
+      expect((data.existsSync(), media.existsSync()), (false, false));
+      expect(await store.read(key: 'key'), isNull);
+      expect(await store.read(key: 'proxy'), link);
+      expect(now().stage, SessionStage.signedOut);
+    });
+
+    test('a session closed from another device deletes it', () async {
+      final session = await ready();
+      client.step('authorizationStateClosed');
+      await until(() => now().issue != null);
+      expect(now().issue, 'You were signed out on another device.');
+      expect(now().stage, SessionStage.signedOut);
+      expect(session.client, isNull);
+      expect(base.existsSync(), isFalse);
+    });
+
+    test('songs of an account that is gone never reach the next', () async {
+      final session = await ready();
+      await session.disconnect();
+      await File('${folder.path}/queue.json').writeAsString('{}');
+      client.authorization = {'@type': 'authorizationStateWaitPhoneNumber'};
+      await session.connect();
+      expect(now().library, isNull);
+      expect(now().stage, SessionStage.signingIn);
+      expect(base.existsSync(), isFalse);
+      expect(File('${folder.path}/queue.json').existsSync(), isFalse);
+      await session.disconnect();
+    });
+
+    group('that does not open', () {
+      Future<void> closed(int times) async {
+        folder = await Directory.systemTemp.createTemp('gramix-session-');
+        final mine = folder;
+        addTearDown(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          await mine.delete(recursive: true);
+        });
+        final old = Library(
+          LibraryDb(NativeDatabase(File('${folder.path}/library.sqlite'))),
+        );
+        await old.save([song(1)]);
+        await old.close();
+        _Shut.times = times;
+        await start(
+          data: folder,
+          telegram: FakeClient()
+            ..authorization = {'@type': 'authorizationStateReady'}
+            ..has([song(1)]),
+        );
+      }
+
+      test('gets a second try', () async {
+        await closed(1);
+        await until(() => now().library != null);
+        expect((libraries.first as _Shut).closed, isTrue);
+        expect(await now().library!.library.page(), hasLength(1));
+        await box.read(sessionProvider.notifier).disconnect();
+      });
+
+      test('leaves the account open, and is tried again there', () async {
+        await closed(2);
+        await until(() => now().stage == SessionStage.ready);
+        await until(() => now().library != null);
+        expect(libraries.map((l) => (l as _Shut).closed), [true, true, false]);
+        expect(await now().library!.library.page(), hasLength(1));
+        await box.read(sessionProvider.notifier).disconnect();
+      });
+    });
+
+    group('that is damaged', () {
+      Future<SessionController> broken() async {
+        folder = await Directory.systemTemp.createTemp('gramix-session-');
+        final mine = folder;
+        addTearDown(() => mine.delete(recursive: true));
+        File(
+          '${folder.path}/library.sqlite',
+        ).writeAsStringSync('not a library ' * 2000);
+        return start(
+          proxy: null,
+          data: folder,
+          telegram: FakeClient()
+            ..authorization = {'@type': 'authorizationStateReady'}
+            ..has([song(2), song(1)]),
+        );
+      }
+
+      IndexStage? stage() => now().library?.status.value.stage;
+
+      test('says so and does not ask to sign in', () async {
+        final session = await broken();
+        await until(() => stage() == IndexStage.damaged);
+        expect(now().stage, isNot(SessionStage.signedOut));
+        await until(() => now().stage == SessionStage.ready);
+        await pumpEventQueue();
+        expect(stage(), IndexStage.damaged);
+        expect(base.existsSync(), isTrue);
+        await session.disconnect();
+      });
+    });
+
+    test('a failed sign out keeps it', () async {
+      final session = await ready();
+      client.loggingOut = Completer();
+      final done = session.signOut();
+      await until(() => client.log.contains('logout'));
+      client.loggingOut!.completeError(const Problem('No.'));
+      expect(await done, isFalse);
+      expect(base.existsSync(), isTrue);
+      expect(now().stage, SessionStage.offline);
+      expect(now().issue, 'No.');
+    });
+  });
+
+  group('saved queue', () {
+    File file() => File('${folder.path}/queue.json');
+
+    Future<SessionController> playing() async {
+      final session = await start();
+      await session.connect();
+      client.step('authorizationStateReady');
+      await audio.playAll(Shelf().songs('AB'));
+      return session;
+    }
+
+    test('disconnect pauses it and keeps it on screen', () async {
+      final session = await playing();
+      await session.disconnect();
+      expect(audio.mediaItem.value?.title, 'A');
+      expect(audio.playbackState.value.playing, isFalse);
+      expect(audio.playQueue.value.entries, hasLength(2));
+    });
+
+    test('sign out removes it', () async {
+      final session = await playing();
+      expect(await session.signOut(), isTrue);
+      expect(file().existsSync(), isFalse);
+      expect(audio.mediaItem.value, isNull);
+      expect(audio.playQueue.value.current, isNull);
+    });
+
+    test('a session closed from another device removes it', () async {
+      final session = await playing();
+      client.step('authorizationStateClosed');
+      await until(() => client.log.contains('close'));
+      expect(session.client, isNull);
+      expect(file().existsSync(), isFalse);
+    });
+  });
+
+  group('the next launch', () {
+    /// Signs in, plays a song and closes the app.
+    Future<void> before({String? proxy}) async {
+      final session = await start(proxy: proxy);
+      client.has([song(1)]);
+      if (session.client == null) await session.connect();
+      client.step('authorizationStateReady');
+      await until(() => now().library?.status.value.stage == IndexStage.done);
+      await audio.playAll(Shelf().songs('AB'));
+      await session.disconnect();
+      box.dispose();
+      await until(() => File('${folder.path}/queue.json').existsSync());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+
+    FakeClient signedIn() =>
+        FakeClient()..authorization = {'@type': 'authorizationStateReady'};
+
+    test('a proxy chosen while it reconnects is the only way out', () async {
+      await before();
+      opening = Completer();
+      final session = await start(
+        proxy: null,
+        telegram: signedIn(),
+        data: folder,
+      );
+      await until(() => now().library != null);
+      await pumpEventQueue();
+      final used = session.useProxy(ProxySettings.parse(link));
+      await pumpEventQueue();
+      opening!.complete();
+      expect(await used, isTrue);
+      await pumpEventQueue();
+      expect(client.proxies, isNotEmpty);
+      expect(client.proxies, everyElement(isNotNull));
+      expect(now().proxy?.link, ProxySettings.parse(link).link);
+    });
+
+    test('a slow keychain leaves no time for a direct connection', () async {
+      await before();
+      opening = Completer();
+      final session = await start(
+        proxy: null,
+        telegram: signedIn(),
+        data: folder,
+      );
+      await until(() => now().library != null);
+      await pumpEventQueue();
+      final kept = _Order(FlutterSecureStoragePlatform.instance);
+      FlutterSecureStoragePlatform.instance = kept;
+      final write = Completer<void>();
+      kept.slow['held'] = write.future;
+      final used = session.useProxy(ProxySettings.parse(link));
+      expect(kept.log, ['+held']);
+      opening!.complete();
+      await pumpEventQueue();
+      expect(client.proxies, isEmpty);
+      write.complete();
+      expect(await used, isTrue);
+      expect(client.proxies, everyElement(isNotNull));
+    });
+
+    test('the last song comes back at the speed of its chat', () async {
+      await before();
+      File(
+        '${folder.path}/settings.json',
+      ).writeAsStringSync('{"speed ${Shelf().song('A').song.chatId}":1.5}');
+      await start(proxy: null, telegram: signedIn(), data: folder);
+      await until(() => audio.mediaItem.value != null);
+      expect(audio.speed.value, 1.5);
+    });
+
+    test('a sign out that was cut off is finished first', () async {
+      await before();
+      final songs = File('${folder.path}/songs/a.mp3')
+        ..createSync(recursive: true);
+      opening = Completer();
+      final settings = File('${folder.path}/settings.json')
+        ..writeAsStringSync('{"order liked":"title"}');
+      final mark = File('${folder.path}/leaving')..createSync();
+      await start(proxy: null, data: folder);
+      await until(() => now().stage != SessionStage.restoring);
+      await until(() => !songs.existsSync());
+      expect(now().library, isNull);
+      expect(File('${folder.path}/queue.json').existsSync(), isFalse);
+      await until(() => settings.readAsStringSync() == '{}');
+      expect(mark.existsSync(), isFalse);
+      opening!.complete();
+      await pumpEventQueue();
+    });
+
+    test('shows the library and the last song before it connects', () async {
+      await before();
+      final slow = signedIn();
+      final seen = <SessionStage>[];
+      await start(proxy: null, telegram: slow, data: folder);
+      box.listen(sessionProvider, (_, s) => seen.add(s.stage));
+      await until(() => now().library != null);
+      expect(audio.mediaItem.value?.title, 'A');
+      await until(() => now().stage == SessionStage.ready);
+      expect(slow.waited, isFalse);
+      expect(seen, isNot(contains(SessionStage.signedOut)));
+      expect(seen, isNot(contains(SessionStage.signingIn)));
+      await until(() => now().ping == 42);
+    });
+
+    test('connects through the saved proxy by itself', () async {
+      await before(proxy: link);
+      await start(telegram: signedIn(), data: folder);
+      await until(() => now().stage == SessionStage.ready);
+      expect(client.proxy?['server'], '127.0.0.1');
+    });
+
+    test('stays closed when the saved proxy cannot be read', () async {
+      await before(proxy: link);
+      await start(
+        proxy: 'https://nonsense',
+        telegram: signedIn(),
+        data: folder,
+      );
+      await until(() => now().library != null);
+      await pumpEventQueue();
+      expect(opened, 0);
+      expect(now().stage, SessionStage.offline);
+      expect(now().issue, contains('proxy'));
+    });
+
+    test('an account that was removed elsewhere has to sign in', () async {
+      await before();
+      await start(proxy: null, telegram: FakeClient(), data: folder);
+      await until(() => now().stage == SessionStage.signingIn);
+      expect(now().library, isNull);
+      expect(audio.mediaItem.value, isNull);
+      expect(base.existsSync(), isFalse);
+    });
+  });
+
+  group('saved proxies', () {
+    final other = ProxySettings.parse('socks5://10.0.0.1:1080');
+    List<String> list() => [for (final p in now().proxies) p.endpoint];
+
+    test('the one in use is in the list from the start', () async {
+      await start();
+      expect(list(), ['127.0.0.1:1080']);
+    });
+
+    test('a new one is added, and turning it off keeps it', () async {
+      final session = await start();
+      await session.useProxy(other);
+      expect(list(), ['127.0.0.1:1080', '10.0.0.1:1080']);
+      await session.useProxy(other);
+      expect(list(), hasLength(2));
+      await session.forgetProxy();
+      expect((now().proxy, list().length), (null, 2));
+      expect(await store.read(key: 'proxies'), contains('10.0.0.1'));
+    });
+
+    test('removing the one in use stops using it', () async {
+      final session = await start();
+      await session.useProxy(other);
+      await session.removeProxy(other);
+      expect(now().proxy, isNull);
+      expect(list(), ['127.0.0.1:1080']);
+      expect(await store.read(key: 'proxy'), isNull);
+    });
   });
 }

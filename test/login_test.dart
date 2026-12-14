@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/features/login/login_parts.dart';
 import 'package:gramix/ui/app.dart';
+import 'package:gramix/data/library/library.dart';
+import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/playback/playback.dart';
@@ -67,6 +70,9 @@ void main() {
           credentialsProvider.overrideWithValue((id: '1234', hash: 'ab' * 16)),
           foldersProvider.overrideWithValue(
             () async => (data: '/nowhere', cache: '/nowhere'),
+          ),
+          libraryOpenerProvider.overrideWithValue(
+            (_) => Library(LibraryDb(NativeDatabase.memory())),
           ),
           telegramOpenerProvider.overrideWithValue(() async => client),
         ],

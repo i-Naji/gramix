@@ -2,8 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gramix/data/library/library.dart';
+import 'package:gramix/data/library/library_db.dart' hide Downloads;
+import 'package:gramix/data/library/library_sync.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
@@ -35,6 +39,7 @@ class SessionState {
     this.ping,
     this.issue,
     this.direct = Direct.unknown,
+    this.library,
   });
   final SessionStage stage;
   final bool busy;
@@ -49,6 +54,9 @@ class SessionState {
   final int? ping;
   final String? issue;
   final Direct direct;
+
+  /// Set while there is an account, connected or not.
+  final LibrarySync? library;
 
   String get step => authorization['@type'] as String? ?? '';
   bool get connected =>
@@ -73,6 +81,7 @@ class SessionState {
     int? Function()? ping,
     String? Function()? issue,
     Direct? direct,
+    LibrarySync? library,
   }) => SessionState(
     stage: stage ?? this.stage,
     busy: busy ?? this.busy,
@@ -84,6 +93,7 @@ class SessionState {
     ping: ping == null ? this.ping : ping(),
     issue: issue == null ? this.issue : issue(),
     direct: direct ?? this.direct,
+    library: library ?? this.library,
   );
 }
 
@@ -107,6 +117,11 @@ final telegramOpenerProvider = Provider<Future<TelegramClient> Function()>(
   (_) => Telegram.open,
 );
 
+final libraryOpenerProvider = Provider<Library Function(String folder)>(
+  (_) =>
+      (folder) => Library(LibraryDb.open(folder)),
+);
+
 final sessionProvider = NotifierProvider<SessionController, SessionState>(
   SessionController.new,
 );
@@ -127,6 +142,7 @@ class SessionController extends Notifier<SessionState> {
     aOptions: AndroidOptions(resetOnError: false),
   );
   TelegramClient? _client;
+  LibrarySync? _library;
 
   /// Grows on every disconnect, so a slow connect can tell it was cancelled.
   int _attempt = 0;
@@ -153,6 +169,7 @@ class SessionController extends Notifier<SessionState> {
     foldersProvider,
   )();
 
+  Library? get songs => _library?.library;
   TelegramClient? get client => _client;
 
   bool _held = false;
@@ -162,6 +179,7 @@ class SessionController extends Notifier<SessionState> {
     ref.onDispose(() {
       final old = _client;
       _client = null;
+      unawaited(_library?.close());
       old?.changed = null;
       unawaited(old?.close());
     });
@@ -183,20 +201,34 @@ class SessionController extends Notifier<SessionState> {
     } catch (_) {
       _held = true;
     }
+    LibrarySync? library;
+    var known = false;
     try {
       await _finishLeaving();
+      known = await _hasLibrary();
+      if (known) library = await _savedLibrary();
     } on Problem catch (error) {
       issue = error.message;
     }
-    if (!ref.mounted) return;
-    state = SessionState(proxy: proxy, proxies: proxies, issue: issue);
+    if (!ref.mounted) return unawaited(library?.close());
+    if (library != null) {
+      _library = library;
+      if (!ref.mounted) return;
+    }
+    state = SessionState(
+      stage: library == null ? SessionStage.signedOut : SessionStage.offline,
+      proxy: proxy,
+      proxies: proxies,
+      issue: issue ?? (known && library == null ? _shut : null),
+      library: library,
+    );
     if (issue != null || _held) return;
     try {
-      _halfway = await _store.read(key: 'halfway') != null;
+      _halfway = !known && await _store.read(key: 'halfway') != null;
     } catch (_) {}
     if (!ref.mounted) return;
-    if (_halfway || proxy != null) return _resume();
-    unawaited(checkDirect());
+    final goesOn = known || _halfway && proxy != null;
+    unawaited(goesOn ? _resume() : checkDirect());
   }
 
   /// There while a sign out runs. Has [_asked] once Telegram was told.
@@ -211,8 +243,11 @@ class SessionController extends Notifier<SessionState> {
     final mark = await _leaving;
     if (!mark.existsSync()) return;
     try {
+      // Telegram may not know yet, and only the session can tell it.
+      if (_wasAsked(mark)) return await _deleteAccount();
       await _deleteSession();
       await _store.delete(key: 'key');
+      await _deleteAccount();
       await mark.delete();
     } catch (_) {
       throw const Problem(
@@ -221,8 +256,29 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
+  /// There is a library from the first sign in until the sign out.
+  Future<bool> _hasLibrary() async {
+    try {
+      return File('${(await _folders).data}/library.sqlite').existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
   static const _shut =
       'Your songs could not be opened. This phone may have no space left.';
+
+  /// Null if it can't be opened.
+  Future<LibrarySync?> _savedLibrary() async {
+    final library = _sync((await _folders).data);
+    try {
+      await library.library.point();
+      return library;
+    } catch (_) {
+      await library.close();
+      return null;
+    }
+  }
 
   /// Whether a sign in still waits for its code or password.
   bool _halfway = false;
@@ -520,7 +576,7 @@ class SessionController extends Notifier<SessionState> {
       );
     }
     final proxy = state.proxy ?? await _savedProxy();
-    await _finishLeaving();
+    if (_library == null) await _finishLeaving();
     if (stale()) return;
     state = state.copyWith(stage: SessionStage.connecting, ping: () => null);
     TelegramClient? client;
@@ -545,7 +601,7 @@ class SessionController extends Notifier<SessionState> {
           directory: folders.data,
           cache: folders.cache,
           proxy: proxy?.parameters,
-          wait: true,
+          wait: _library == null,
         );
       } catch (_) {
         if (again || !_isEnding(client)) rethrow;
@@ -555,7 +611,7 @@ class SessionController extends Notifier<SessionState> {
         rethrow;
       }
       if (stale()) return;
-      final left = _wasAsked(await _leaving);
+      final left = _library == null && _wasAsked(await _leaving);
       if (stale()) return;
       if (!again &&
           (_isEnding(client) ||
@@ -594,11 +650,12 @@ class SessionController extends Notifier<SessionState> {
       );
       if (ping == null) unawaited(_measure(client));
       _noteStep();
+      unawaited(_openLibrary(client));
     } catch (error) {
       if (stale()) return;
       _client = null;
       state = state.copyWith(
-        stage: SessionStage.signedOut,
+        stage: _library == null ? SessionStage.signedOut : SessionStage.offline,
         ping: () => null,
         direct: error is Unreachable ? Direct.blocked : null,
       );
@@ -632,6 +689,7 @@ class SessionController extends Notifier<SessionState> {
     } finally {
       if (_client == client) _client = null;
     }
+    if (_library != null) await _forgetAccount();
     await _deleteSession();
     await _store.delete(key: 'key');
     final mark = await _leaving;
@@ -696,7 +754,9 @@ class SessionController extends Notifier<SessionState> {
       issue: moved ? () => null : null,
     );
     _noteStep();
+    unawaited(_openLibrary(client));
     if (back) {
+      _library?.online();
       if (state.ping == null) unawaited(_measure(client));
     }
   }
@@ -707,6 +767,34 @@ class SessionController extends Notifier<SessionState> {
     state = state.copyWith(
       issue: () => 'You were signed out on another device.',
     );
+  }
+
+  LibrarySync _sync(String folder) {
+    final audio = ref.read(playbackProvider);
+    final library = ref.read(libraryOpenerProvider)(folder);
+    bool busy() =>
+        audio.loading.value ||
+        audio.playbackState.value.processingState ==
+            AudioProcessingState.buffering;
+    return LibrarySync(library, busy: busy);
+  }
+
+  Future<void> _openLibrary(TelegramClient client) async {
+    if (state.stage != SessionStage.ready) return;
+    if (_library == null) {
+      final attempt = _attempt;
+      final folder = (await _folders).data;
+      if (attempt != _attempt || !ref.mounted) return;
+      state = state.copyWith(library: _library ??= _sync(folder));
+    }
+    _library?.start(client);
+  }
+
+  void _deleteLibrary(String folder) {
+    for (final end in ['', '-wal', '-shm', '-journal']) {
+      final file = File('$folder/library.sqlite$end');
+      if (file.existsSync()) file.deleteSync();
+    }
   }
 
   /// Deletes TDLib's files.
@@ -720,6 +808,8 @@ class SessionController extends Notifier<SessionState> {
 
   /// Removes everything that belongs to the account.
   Future<void> _forgetAccount() async {
+    final library = _library;
+    _library = null;
     if (ref.mounted) {
       state = SessionState(
         stage: _client == null ? SessionStage.signedOut : state.stage,
@@ -729,14 +819,22 @@ class SessionController extends Notifier<SessionState> {
         proxies: state.proxies,
       );
     }
-    final audio = ref.read(playbackProvider);
-    await audio.stop();
+    final audio = library == null ? null : ref.read(playbackProvider);
+    await library?.close();
+    await audio?.stop();
+    await _deleteAccount();
+  }
+
+  Future<void> _deleteAccount() async {
+    final folder = (await _folders).data;
+    _deleteLibrary(folder);
   }
 
   /// Closes Telegram. The library stays, unless we sign out or [forget] it.
   Future<void> _close({bool logout = false, bool forget = false}) async {
     _attempt++;
     final client = _client;
+    final library = _library;
     final opening = _connecting;
     // The app can go away while we wait, and ref with it.
     final audio = ref.read(playbackProvider);
@@ -745,11 +843,12 @@ class SessionController extends Notifier<SessionState> {
     _connecting = null;
     client?.changed = null;
     state = SessionState(
-      stage: SessionStage.offline,
+      stage: library == null ? SessionStage.signedOut : SessionStage.offline,
       busy: state.busy,
       leaving: state.leaving || logout || forget,
       proxy: state.proxy,
       proxies: state.proxies,
+      library: library,
     );
     final leaves = logout || forget;
     var told = true;
@@ -767,7 +866,8 @@ class SessionController extends Notifier<SessionState> {
           // A full disk must not stop the sign out.
         }
       }
-      await (audio.park());
+      await library?.detach();
+      await (library == null ? audio.stop() : audio.park());
       if (!leaves) return;
       if (logout) {
         if (client != null) {
