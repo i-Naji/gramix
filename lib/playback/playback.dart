@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/data/telegram/telegram_bytes.dart';
@@ -22,6 +23,17 @@ typedef Playable = ({
   FutureOr<SongBytes> Function() open,
   Future<Uri?> Function()? cover,
 });
+
+/// More songs of a list, from after a song on.
+typedef SongSource =
+    Future<List<Playable>> Function(
+      Song after, {
+      required bool shuffled,
+      required bool backwards,
+    });
+
+/// The list the queue came from, and how far into it we are.
+typedef Origin = ({SongList list, Song? end, Song? here, bool backwards});
 
 /// One song inside the native player.
 /// Reads the whole file to know its length and where each second is. Without
@@ -73,7 +85,9 @@ class Playback extends BaseAudioHandler {
     AudioPlayer Function()? createPlayer,
     Future<RangeServer> Function()? openServer,
   }) : _createPlayer = createPlayer ?? _newPlayer,
-       _openServer = openServer ?? RangeServer.open;
+       _openServer = openServer ?? RangeServer.open {
+    _queue.addListener(_refill);
+  }
 
   static AudioPlayer _newPlayer() => AudioPlayer(
     audioLoadConfiguration: const AudioLoadConfiguration(
@@ -86,6 +100,12 @@ class Playback extends BaseAudioHandler {
   );
 
   static const _maxFailures = 3;
+
+  /// With fewer songs than this ahead, ask the list for more.
+  static const _low = 20;
+
+  /// How many played songs stay in the queue.
+  static const _keep = 200;
 
   static final _shuffleButton = MediaControl.custom(
     androidIcon: 'drawable/ic_shuffle',
@@ -247,13 +267,140 @@ class Playback extends BaseAudioHandler {
     );
   }
 
+  // Queue
+
+  /// Null when the queue is not part of a longer list.
+  SongSource? _source;
+
+  SongList? _named;
+
+  Song? _end;
+  bool _backwards = false, _filling = false;
+
+  /// The last current song that was in the list.
+  Song? _here;
+
+  /// Songs a shuffled list has given us already.
+  final _heard = <String>{};
+
+  /// Songs an ordered list has given us already.
+  final _given = <String>{};
+
+  /// Grows whenever the list changes, so late answers can be ignored.
+  int _list = 0;
+
+  /// Null when the list can't be found again after a restart.
+  Origin? get origin => _source == null || _named == null
+      ? null
+      : (list: _named!, end: _end, here: _here, backwards: _backwards);
+
+  void _follows(SongSource? source, Song? end, [SongList? named]) {
+    _list++;
+    _source = source;
+    _named = named;
+    _end = end;
+    _here = null;
+    _backwards = _filling = false;
+    _heard.clear();
+    _given.clear();
+  }
+
+  void _refill() {
+    final queue = _queue.value;
+    if (queue.current case final now? when !now.added && !now.byHand) {
+      _here = now.item.song;
+    }
+    if (_source == null || _filling || queue.current == null) return;
+    if (queue.entries.length - queue.index > _low) return;
+    unawaited(_fill(_source!));
+  }
+
+  Future<void> _fill(SongSource source) async {
+    final list = _list;
+    final mixed = _queue.value.shuffled;
+    _filling = true;
+    final old = mixed ? _heard : _given;
+    var after = _end ?? _queue.value.current!.item.song;
+    var ends = false;
+    var more = const <Playable>[];
+    for (final entry in _queue.value.entries) {
+      _heard.add(entry.item.song.key);
+    }
+    try {
+      // A shuffled answer can have only old songs, so ask a few times.
+      for (var n = 0; more.isEmpty && !ends && (!mixed || n < 3); n++) {
+        more = await source(after, shuffled: mixed, backwards: _backwards);
+        if (list != _list) return;
+        ends = more.isEmpty;
+        after = more.lastOrNull?.song ?? after;
+        more = [
+          for (final item in more)
+            if (!old.contains(item.song.key)) item,
+        ];
+      }
+    } catch (_) {
+      if (list == _list) _filling = false;
+      return;
+    }
+    // No more questions at the end of the list.
+    _filling = ends && (!mixed || (_named?.far ?? false));
+    _end = after;
+    if (more.isEmpty) return;
+    _given.addAll([for (final item in more) item.song.key]);
+    final queue = _queue.value;
+    // Repeat all needs the played songs.
+    final kept = queue.repeat == Repeat.all ? queue : queue.trim(_keep);
+    _edit(kept.addAll(more));
+  }
+
+  /// Loads what follows the current song again, in the order of the list.
+  Future<void> _reorder() async {
+    final source = _source!, now = _queue.value.current;
+    if (now == null) return;
+    final from = _here ?? now.item.song;
+    final list = ++_list;
+    _filling = true;
+    List<Playable> next;
+    try {
+      next = await source(from, shuffled: false, backwards: _backwards);
+    } catch (_) {
+      if (list == _list) _filling = false;
+      return;
+    }
+    if (list != _list || _queue.value.current == null) return;
+    if (_queue.value.current!.id != now.id) return _reorder();
+    _end = next.lastOrNull?.song;
+    _filling = next.isEmpty;
+    next = [
+      for (final item in next)
+        if (item.song.key != now.item.song.key && item.song.key != from.key)
+          item,
+    ];
+    _given
+      ..clear()
+      ..add(from.key)
+      ..addAll([for (final item in next) item.song.key]);
+    _edit(_queue.value.goOnWith(next));
+  }
+
+  Future<void> reverse() async {
+    if (_source == null) return _edit(_queue.value.reversed());
+    _backwards = !_backwards;
+    await _reorder();
+  }
+
+  /// [source] has more of the list, if [items] are only a part of it.
   Future<void> playAll(
     List<Playable> items, {
     int start = 0,
     bool shuffle = false,
+    SongSource? source,
+    SongList? list,
   }) async {
     if (items.isEmpty) return;
     _failures = 0;
+    _follows(source, items.last.song, list);
+    _given.addAll([for (final item in items) item.song.key]);
     await _open(
       PlayQueue.of(
         items,
@@ -313,6 +460,7 @@ class Playback extends BaseAudioHandler {
   Future<void> clearWaiting() async => _edit(_queue.value.clearWaiting());
 
   Future<void> clearNext() async {
+    _follows(null, null);
     _edit(_queue.value.clearNext());
   }
 
@@ -323,6 +471,7 @@ class Playback extends BaseAudioHandler {
     final queue = _queue.value;
     if (queue.current?.item.song.key != item.song.key) {
       _failures = 0;
+      if (queue.current == null) _follows(null, null);
       final next = queue.playNext(item);
       return _open(next.skipNext() ?? next, position: at);
     }
@@ -354,6 +503,11 @@ class Playback extends BaseAudioHandler {
   @override
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
     final on = shuffleMode != .none;
+    if (!on && _queue.value.shuffled && _source != null) return _reorder();
+    if (on && _source != null) {
+      _list++;
+      _filling = false;
+    }
     _edit(_queue.value.withShuffle(on));
   }
 
@@ -443,6 +597,7 @@ class Playback extends BaseAudioHandler {
   Future<void> play() async {
     if (mediaItem.value == null) return;
     _wantPlay = true;
+    _refill();
     final at = _resumeAt;
     if (at != null && !_loading.value) {
       _failures = 0;
@@ -518,6 +673,7 @@ class Playback extends BaseAudioHandler {
     _shown = false;
     _resumeAt = null;
     _follow(null);
+    _follows(null, null);
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
     _loading.value = _cancelled.value = false;
     _error.value = null;
@@ -661,6 +817,7 @@ class Playback extends BaseAudioHandler {
       if (!_wantPlay || native.playing) _publish();
       _setDuration(player.duration);
       _lineUp();
+      _refill();
       if (_wantPlay) unawaited(_startPlayer());
     } catch (error) {
       if (epoch == _epoch) await _broken(error);

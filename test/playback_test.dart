@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/data/library/song_list.dart';
+import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:just_audio/just_audio.dart';
 
@@ -355,6 +357,285 @@ void main() {
       expect(players.length, greaterThan(1));
       expect(player.speed, 1.5);
     });
+  });
+
+  group('a long list', () {
+    late List<({String after, bool shuffled, bool backwards})> asked;
+    late Map<String, String> answers;
+    Completer<void>? wait;
+    Future<List<Playable>> source(
+      Song after, {
+      required bool shuffled,
+      required bool backwards,
+    }) async {
+      asked.add((after: after.title, shuffled: shuffled, backwards: backwards));
+      await wait?.future;
+      return shelf.songs(answers.remove(after.title) ?? '');
+    }
+
+    String queue() =>
+        audio.playQueue.value.entries.map((e) => e.item.song.title).join();
+    Future<void> open(String names, {bool shuffle = false}) async {
+      await audio.playAll(shelf.songs(names), source: source, shuffle: shuffle);
+      await settle();
+    }
+
+    setUp(() {
+      wait = null;
+      asked = [];
+      answers = {};
+    });
+
+    test('goes on by itself, and stops asking at its end', () async {
+      answers = {'B': 'CD', 'D': 'E'};
+      await open('AB');
+      expect(queue(), 'ABCDE');
+      expect(asked.map((a) => a.after), ['B', 'D', 'E']);
+      await audio.skipToNext();
+      await settle();
+      expect(asked, hasLength(3));
+    });
+
+    test('a song you added is not the place to go on from', () async {
+      answers = {'B': 'CD', 'D': ''};
+      await open('ABC', shuffle: false);
+      await audio.skipToNext();
+      await audio.playNext(shelf.song('X'));
+      await audio.skipToNext();
+      await settle();
+      expect(inQueue(), 'X');
+      asked.clear();
+      answers = {'B': 'CD', 'D': ''};
+      await audio.setShuffleMode(AudioServiceShuffleMode.all);
+      await audio.setShuffleMode(AudioServiceShuffleMode.none);
+      await settle();
+      expect(asked.firstWhere((a) => !a.shuffled).after, 'B');
+      expect(queue(), endsWith('XCD'));
+    });
+
+    test('nor is it later, once the list was shuffled', () async {
+      answers = {'C': '', 'D': ''};
+      await open('ABCD');
+      await audio.playNext(shelf.song('X'));
+      await audio.skipToNext();
+      await audio.skipToNext();
+      await settle();
+      expect(inQueue(), 'B');
+      await audio.setShuffleMode(AudioServiceShuffleMode.all);
+      await audio.jumpTo(id('X'));
+      await settle();
+      asked.clear();
+      await audio.setShuffleMode(AudioServiceShuffleMode.none);
+      await settle();
+      expect(asked.firstWhere((a) => !a.shuffled).after, 'B');
+    });
+
+    test('a second shuffle still knows the songs before', () async {
+      answers = {'B': '', 'D': ''};
+      await open('ABCD');
+      await audio.setShuffleMode(AudioServiceShuffleMode.all);
+      await audio.jumpTo(id('B'));
+      await settle();
+      answers = {'B': 'CD', 'D': ''};
+      await audio.setShuffleMode(AudioServiceShuffleMode.none);
+      await settle();
+      await audio.jumpTo(id('A'));
+      await settle();
+      asked.clear();
+      await audio.setShuffleMode(AudioServiceShuffleMode.all);
+      await settle();
+      await audio.setShuffleMode(AudioServiceShuffleMode.none);
+      await settle();
+      expect(asked.lastWhere((a) => !a.shuffled).after, 'A');
+    });
+
+    test('nor is a song of the list that you put back by hand', () async {
+      answers = {'D': ''};
+      await open('ABCD');
+      await audio.removeEntry(id('D'));
+      await audio.playNext(shelf.song('D'));
+      await audio.skipToNext();
+      await audio.skipToNext();
+      await settle();
+      expect(inQueue(), 'B');
+      await audio.setShuffleMode(AudioServiceShuffleMode.all);
+      await audio.jumpTo(id('D'));
+      await settle();
+      asked.clear();
+      await audio.setShuffleMode(AudioServiceShuffleMode.none);
+      await settle();
+      expect(asked.firstWhere((a) => !a.shuffled).after, 'B');
+    });
+
+    test('songs that come by again are left out', () async {
+      answers = {'B': 'AC', 'C': 'AB', 'D': 'E'};
+      await open('AB');
+      expect(queue(), 'ABC');
+      expect(asked.map((a) => a.after), ['B', 'C', 'B']);
+      answers = {'D': 'C', 'C': 'B', 'B': 'A'};
+      await audio.playAll(shelf.songs('ABCD'), start: 3, source: source);
+      await settle();
+      answers = {'D': 'C', 'C': 'B', 'B': 'A'};
+      await audio.reverse();
+      await settle();
+      expect(queue(), endsWith('DCBA'));
+    });
+
+    test('goes past any number of old answers', () async {
+      answers = {'E': 'A', 'A': 'B', 'B': 'C', 'C': 'D', 'D': 'F'};
+      await open('ABCDE');
+      expect(queue(), 'ABCDEF');
+    });
+
+    test('the song that plays is not in its own rest', () async {
+      await audio.playAll(shelf.songs('ABC'), start: 1, source: source);
+      await settle();
+      answers = {'B': 'BA'};
+      await audio.reverse();
+      await settle();
+      expect(queue(), 'ABA');
+    });
+
+    test('goes on after its own last song, not after an added one', () async {
+      await open('AB');
+      asked.clear();
+      await audio.playAll(
+        shelf.songs('ABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+        source: source,
+      );
+      await audio.addLast(shelf.song('1'));
+      await audio.jumpTo(id('H'));
+      await settle();
+      expect(asked.first.after, 'Z');
+    });
+
+    test('a shuffled one does not repeat what is in the queue', () async {
+      answers = {'A': 'BAC'};
+      await open('A', shuffle: true);
+      expect(queue(), 'ABC');
+      expect(asked.first.shuffled, isTrue);
+    });
+
+    test('songs added by hand survive a new order', () async {
+      await open('C', shuffle: true);
+      await audio.playNext(shelf.song('1'));
+      await audio.addLast(shelf.song('2'));
+      await settle();
+      answers = {'C': 'DE'};
+      await audio.setShuffleMode(.none);
+      await settle();
+      expect(queue(), 'C12DE');
+      answers = {'C': 'BA'};
+      await audio.reverse();
+      await settle();
+      expect(queue(), 'C12BA');
+    });
+
+    test('a new order that comes late fits the song that plays', () async {
+      await open('BCD');
+      wait = Completer();
+      answers = {'B': 'A', 'C': 'BA'};
+      unawaited(audio.reverse());
+      await settle();
+      await audio.skipToNext();
+      wait!.complete();
+      await settle();
+      expect(queue(), 'BCBA');
+    });
+
+    test('repeat all keeps the start of a long list', () async {
+      final many = String.fromCharCodes([
+        for (var i = 0; i < 300; i++) 0x4e00 + i,
+      ]);
+      await audio.setRepeatMode(.all);
+      answers = {many[299]: 'AB'};
+      await audio.playAll(shelf.songs(many), start: 290, source: source);
+      await settle();
+      expect(queue(), '${many}AB');
+    });
+
+    test('a shuffled one never brings back what it dropped', () async {
+      final many = String.fromCharCodes([
+        for (var i = 0; i < 300; i++) 0x4e00 + i,
+      ]);
+      answers = {many[299]: 'A', 'A': '${many[0]}B'};
+      await audio.playAll(shelf.songs(many), shuffle: true, source: source);
+      await audio.jumpTo(audio.playQueue.value.entries[285].id);
+      await settle();
+      expect(queue(), isNot(contains(many[0])));
+      expect(queue(), endsWith('B'));
+    });
+
+    test('shuffle asks again after an answer without news', () async {
+      await open('ABC', shuffle: true);
+      answers = {'C': 'D'};
+      await audio.skipToNext();
+      await settle();
+      expect(queue(), hasLength(4));
+    });
+
+    test('a mix from Telegram stops asking at its end', () async {
+      answers = {'B': 'CD'};
+      await audio.playAll(
+        shelf.songs('AB'),
+        source: source,
+        shuffle: true,
+        list: const SongList.tag('x'),
+      );
+      await settle();
+      final before = asked.length;
+      expect(queue(), hasLength(4));
+      for (var i = 0; i < 3; i++) {
+        await audio.skipToNext();
+        await settle();
+      }
+      expect(asked.length, lessThanOrEqualTo(before + 1));
+    });
+
+    test('shuffle works after a list that has no more', () async {
+      await open('A');
+      await audio.reverse();
+      await settle();
+      answers = {'A': 'B'};
+      await audio.setShuffleMode(.all);
+      await settle();
+      expect(queue(), 'AB');
+    });
+
+    test('stays empty after clear', () async {
+      await open('AB');
+      answers = {'B': 'C', 'A': 'C'};
+      await audio.clearNext();
+      await settle();
+      expect(queue(), 'A');
+    });
+
+    test('turned around, it goes the other way from this song', () async {
+      await open('CD');
+      answers = {'C': 'BA'};
+      await audio.reverse();
+      await settle();
+      expect(queue(), 'CBA');
+      expect(asked.firstWhere((a) => a.backwards).after, 'C');
+      expect(player.count('set'), 1);
+    });
+
+    test('shuffle off goes on in order from this song', () async {
+      await open('C', shuffle: true);
+      answers = {'C': 'DE'};
+      await audio.setShuffleMode(.none);
+      await settle();
+      expect(queue(), 'CDE');
+      expect(audio.playQueue.value.shuffled, isFalse);
+    });
+  });
+
+  test('a list of its own is turned around in place', () async {
+    await start('ABC', at: 1);
+    await audio.reverse();
+    await settle();
+    expect(player.names.last, 'A');
+    expect(inQueue(), 'B');
   });
 
   test('a time in a caption starts its song there', () async {
