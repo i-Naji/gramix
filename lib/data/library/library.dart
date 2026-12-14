@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show compute, listEquals, setEquals;
 import 'package:gramix/data/library/calm.dart';
 import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/library/words.dart';
+import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
 
 /// How far the indexer got. See [SyncState].
@@ -288,23 +289,111 @@ class Library {
     },
   );
 
-  /// Songs after [after].
+  /// Songs after [after], or before it when [backwards].
   Future<List<Song>> page({
     String query = '',
     Within within = const Within(),
     Song? after,
     int limit = 100,
     bool shuffled = false,
+    SongOrder order = SongOrder.newest,
+    bool backwards = false,
+    int? from,
   }) async {
-    final rows = await _find(
+    final keys = [
+      for (final (key, isText) in _order(order, within).$1)
+        isText
+            ? CustomExpression<String>(key('songs'))
+            : CustomExpression<int>(key('songs')),
+    ];
+    Future<List<TypedResult>> ask({bool? listed}) => _find(
       query: query,
       within: within,
       after: after,
       limit: limit,
       shuffled: shuffled,
-    ).get();
-    return [for (final row in rows) _song(row)];
+      order: order,
+      backwards: backwards,
+      listed: listed,
+      from: from,
+    ).addColumns(keys).get();
+    final List<TypedResult> rows;
+    if (keys.isEmpty && !shuffled && await _isBig(within.folder)) {
+      // Two queries, because the index is split by listed.
+      final both = await Future.wait([ask(listed: true), ask(listed: false)]);
+      final sign = (order == SongOrder.oldest) != backwards ? 1 : -1;
+      final had = <(int, int)>{};
+      final merged = [
+        for (final part in both)
+          for (final row in part)
+            // A song can move from one part to the other between the two.
+            if (row.readTable(db.songs) case final song
+                when had.add((song.chat, song.message)))
+              (row, song),
+      ]..sort((a, b) => sign * _byDate(a.$2, b.$2));
+      rows = [for (final (row, _) in merged.take(limit)) row];
+    } else {
+      rows = await ask();
+    }
+    return [
+      for (final row in rows)
+        if (_song(row.readTable(db.songs)) case final song)
+          _placed(song, order, within, [
+            for (final key in keys) row.read<Object>(key),
+          ]),
+    ];
   }
+
+  /// Whether reading a folder by date is faster than by chat.
+  Future<bool> _isBig(int? folder) async {
+    if (folder == null) return false;
+    final row = await db
+        .customSelect(
+          'SELECT COUNT(*) AS songs FROM (SELECT 1 FROM songs WHERE chat IN '
+          '(SELECT chat FROM folder_chats WHERE folder = $folder) LIMIT 5000)',
+        )
+        .getSingle();
+    return row.read<int>('songs') == 5000;
+  }
+
+  static int _byDate(SongRow a, SongRow b) {
+    if (a.date != b.date) return a.date.compareTo(b.date);
+    if (a.chat != b.chat) return a.chat.compareTo(b.chat);
+    return a.message.compareTo(b.message);
+  }
+
+  /// Where a song was in its list, for the next page.
+  static final _places = Expando<(SongOrder, String, List<Object?>)>();
+
+  /// The place of a song as JSON, for the saved queue.
+  static Json? placeOf(Song song) => switch (_places[song]) {
+    (final order, final list, final at) => {
+      'order': order.name,
+      'list': list,
+      'at': at,
+    },
+    _ => null,
+  };
+
+  static void putBack(Song song, Object? place) {
+    if (place case {
+      'order': final String name,
+      'list': final String list,
+      'at': final List<Object?> at,
+    } when at.every((v) => v == null || v is num || v is String)) {
+      final order = SongOrder.values.asNameMap()[name];
+      if (order == null) return;
+      _places[song] = (order, list, at);
+    }
+  }
+
+  Song _placed(Song song, SongOrder order, Within within, List<Object?> at) {
+    _places[song] = (order, _list(within), at);
+    return song;
+  }
+
+  String _list(Within within) =>
+      '${within.playlist} ${within.liked} ${within.saved}';
 
   SimpleSelectStatement<$SongsTable, SongRow> _find({
     String query = '',
@@ -312,24 +401,126 @@ class Library {
     Song? after,
     required int limit,
     bool shuffled = false,
+    SongOrder order = SongOrder.newest,
+    bool backwards = false,
+    bool? listed,
+    int? from,
   }) {
+    final (keys, up) = _order(order, within);
+    final rising = up != backwards;
+    final mode = rising ? OrderingMode.asc : OrderingMode.desc;
     final find = db.select(db.songs)
-      ..where((s) => _matches(s, query, within))
+      ..where((s) => _matches(s, query, within, listed: listed))
       ..orderBy([
         if (shuffled) (_) => OrderingTerm.random(),
-        (s) => OrderingTerm.desc(s.date),
-        (s) => OrderingTerm.desc(s.chat),
-        (s) => OrderingTerm.desc(s.message),
+        for (final (key, _) in keys)
+          (_) => OrderingTerm(
+            expression: CustomExpression<Object>(key('songs')),
+            mode: mode,
+          ),
+        (s) => OrderingTerm(expression: s.date, mode: mode),
+        (s) => OrderingTerm(expression: s.chat, mode: mode),
+        (s) => OrderingTerm(expression: s.message, mode: mode),
       ])
       ..limit(limit);
+    if (from != null) {
+      find.where((s) => s.message.isBiggerOrEqualValue(from));
+    }
     if (after == null) return find;
+    final sign = rising ? '>' : '<';
     final here = '${after.date}, ${after.chatId}, ${after.messageId}';
+    final known = switch (_places[after]) {
+      (final by, final list, final at)
+          when by == order && list == _list(within) =>
+        at,
+      _ => null,
+    };
     return find..where(
       (_) => CustomExpression<bool>(
-        '(songs.date, songs.chat, songs.message) < ($here)',
+        [
+          '(',
+          for (final (key, _) in keys) '${key('songs')}, ',
+          'songs.date, songs.chat, songs.message) $sign ',
+          if (known != null || keys.isEmpty) ...[
+            '(',
+            for (final value in known ?? const <Object?>[])
+              '${_literal(value)}, ',
+            '$here)',
+          ] else ...[
+            '(SELECT ',
+            for (final (key, _) in keys) '${key('here')}, ',
+            '$here FROM songs here WHERE here.chat = ${after.chatId} '
+                'AND here.message = ${after.messageId})',
+          ],
+        ].join(),
       ),
     );
   }
+
+  String _literal(Object? value) => switch (value) {
+    final String text => "'${text.replaceAll("'", "''")}'",
+    _ => '$value',
+  };
+
+  /// The columns to sort by before the date, and which of them are text.
+  (List<(String Function(String table), bool)>, bool) _order(
+    SongOrder order,
+    Within within,
+  ) => switch (order) {
+    SongOrder.mine when within.playlist != null => (
+      [
+        (
+          (t) =>
+              '(SELECT i.position FROM playlist_songs i '
+              'WHERE i.playlist = ${within.playlist} '
+              'AND i.file = $t.unique_id)',
+          false,
+        ),
+      ],
+      true,
+    ),
+    SongOrder.mine when within.liked => (
+      [
+        (
+          (t) => '(SELECT l.date FROM likes l WHERE l.file = $t.unique_id)',
+          false,
+        ),
+      ],
+      false,
+    ),
+    SongOrder.mine when within.saved => (
+      [
+        (
+          (t) => '(SELECT d.at FROM downloads d WHERE d.file = $t.unique_id)',
+          false,
+        ),
+      ],
+      false,
+    ),
+    SongOrder.mine || SongOrder.newest => (const [], false),
+    SongOrder.oldest => (const [], true),
+    SongOrder.views => ([((t) => '$t.views', false)], false),
+    SongOrder.reactions => ([((t) => '$t.reactions', false)], false),
+    SongOrder.plays => (
+      [
+        (
+          (t) => '(SELECT COUNT(*) FROM listens p WHERE p.file = $t.unique_id)',
+          false,
+        ),
+      ],
+      false,
+    ),
+    SongOrder.title => ([((t) => '$t.words', true)], true),
+    SongOrder.artist => (
+      [
+        ((t) => "($t.who = '')", false),
+        ((t) => '$t.who', true),
+        ((t) => '$t.words', true),
+      ],
+      true,
+    ),
+    SongOrder.length => ([((t) => '$t.duration', false)], false),
+  };
 
   /// How many songs all chats have, and how many chats are still open.
   Stream<({int songs, int open, int chats})> everywhere() => steady(

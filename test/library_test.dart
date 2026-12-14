@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart'
     show ApplyInterceptor, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
@@ -341,6 +343,18 @@ void main() {
     expect(await library.chatCounts({'a', 'b', ''}), {'a': 2});
   });
 
+  test('the oldest songs can come first', () async {
+    await library.save([for (var i = 0; i < 5; i++) song(i, date: i)]);
+    final first = await library.page(order: SongOrder.oldest, limit: 2);
+    expect(first.map((s) => s.messageId), [0, 1]);
+    final next = await library.page(
+      order: SongOrder.oldest,
+      after: first.last,
+      limit: 2,
+    );
+    expect(next.map((s) => s.messageId), [2, 3]);
+  });
+
   group('sorted', () {
     Fame fame(int views, int reactions) =>
         (views: views, reactions: reactions, emoji: '❤');
@@ -357,11 +371,14 @@ void main() {
     Future<List<int>> ids(
       SongOrder order, {
       Within within = const Within(),
+      bool backwards = false,
     }) async {
       final all = <Song>[];
       while (true) {
         final page = await library.page(
           within: within,
+          order: order,
+          backwards: backwards,
           after: all.lastOrNull,
           limit: 2,
         );
@@ -390,6 +407,16 @@ void main() {
       expect(await ids(SongOrder.artist), [6, 1, 5, 7, 2, 3, 4]);
     });
 
+    test('backwards is the same list turned around', () async {
+      for (final order in SongOrder.values) {
+        expect(
+          await ids(order, backwards: true),
+          (await ids(order)).reversed,
+          reason: order.name,
+        );
+      }
+    });
+
     test('liked songs start with the last one you liked', () async {
       await library.like(song(4), true, at: 10);
       await library.like(song(1), true, at: 20);
@@ -398,6 +425,31 @@ void main() {
         4,
       ]);
     });
+  });
+
+  test('a playlist keeps the order you give it', () async {
+    await library.save([for (var i = 1; i < 6; i++) song(i)]);
+    final id = await library.addPlaylist('Focus');
+    for (final message in [3, 1, 5, 2, 4]) {
+      await library.addTo(id, song(message));
+    }
+    Future<List<int>> order() async => [
+      for (final song in await library.page(
+        within: Within(playlist: id),
+        order: SongOrder.mine,
+      ))
+        song.messageId,
+    ];
+    expect(await order(), [3, 1, 5, 2, 4]);
+    await library.addTo(id, song(3));
+    expect(await order(), [3, 1, 5, 2, 4]);
+    await library.arrange(id, [
+      for (final i in [5, 4, 3, 2, 1]) 'u1-$i',
+    ]);
+    expect(await order(), [5, 4, 3, 2, 1]);
+    final list = (await library.playlists().first).single;
+    expect(list.songs, 5);
+    expect([for (final song in list.covers) song.messageId], [5, 4, 3, 2]);
   });
 
   test('a folder has the songs of its chats, each once', () async {
@@ -432,7 +484,12 @@ void main() {
     final seen = <int>[];
     Song? last;
     while (true) {
-      final page = await library.page(within: within, after: last, limit: 7);
+      final page = await library.page(
+        within: within,
+        order: order,
+        after: last,
+        limit: 7,
+      );
       if (page.isEmpty) return seen;
       seen.addAll([for (final song in page) song.messageId]);
       last = page.last;
@@ -462,6 +519,74 @@ void main() {
     }
   });
 
+  Song seenBy(int message, int views) =>
+      song(message, fame: (views: views, reactions: 0, emoji: ''));
+
+  test('a list goes on where it was when its last song changes', () async {
+    Future<List<Song>> next(Song after) =>
+        library.page(order: SongOrder.views, after: after);
+    await library.save([
+      seenBy(1, 100),
+      seenBy(2, 90),
+      seenBy(3, 80),
+      seenBy(4, 70),
+    ]);
+    final first = await library.page(order: SongOrder.views, limit: 2);
+    expect([for (final song in first) song.messageId], [1, 2]);
+    await library.save([seenBy(2, 75)]);
+    expect((await next(first.last)).first.messageId, 3);
+    await library.remove(1, [2]);
+    expect([for (final s in await next(first.last)) s.messageId], [3, 4]);
+  });
+
+  test('a place in a list can be saved', () async {
+    await library.save([for (var i = 1; i <= 6; i++) song(i)]);
+    for (var i = 1; i <= 6; i++) {
+      await library.like(song(i), true, at: i);
+    }
+    const liked = Within(liked: true);
+    final page = await library.page(
+      within: liked,
+      order: SongOrder.mine,
+      limit: 3,
+    );
+    final last = page.last;
+    final saved = jsonDecode(jsonEncode(Library.placeOf(last)));
+    final back = Song.fromJson(
+      jsonDecode(jsonEncode(last.toJson())) as Map<String, dynamic>,
+    );
+    Library.putBack(back, saved);
+    await library.like(last, false);
+    final rest = await library.page(
+      within: liked,
+      order: SongOrder.mine,
+      after: back,
+    );
+    expect([for (final s in rest) s.title], ['Song 3', 'Song 2', 'Song 1']);
+    Library.putBack(back, {'order': 'later'});
+    Library.putBack(back, null);
+  });
+
+  test('a song that leaves your likes does not end the list', () async {
+    await library.save([for (var i = 1; i < 5; i++) song(i)]);
+    for (var i = 1; i < 5; i++) {
+      await library.like(song(i), true, at: i);
+    }
+    const liked = Within(liked: true);
+    final first = await library.page(
+      within: liked,
+      order: SongOrder.mine,
+      limit: 2,
+    );
+    await library.like(first.last, false);
+    final next = await library.page(
+      within: liked,
+      order: SongOrder.mine,
+      after: first.last,
+    );
+    expect([for (final song in next) song.messageId], [2, 1]);
+  });
+
   test('titles are sorted before artists', () async {
     await library.save([
       song(1, title: 'Blue Moon', artist: 'Kev'),
@@ -469,6 +594,25 @@ void main() {
     ]);
     expect(await all(SongOrder.title), [2, 1]);
     expect(await library.page(query: 'moon kev'), hasLength(1));
+  });
+
+  test('a place in one of your lists means nothing in another', () async {
+    await library.save([for (var i = 1; i < 4; i++) song(i)]);
+    await library.like(song(2), true, at: 900);
+    final id = await library.addPlaylist('Focus');
+    for (final i in [1, 2, 3]) {
+      await library.addTo(id, song(i));
+    }
+    final [liked] = await library.page(
+      within: const Within(liked: true),
+      order: SongOrder.mine,
+    );
+    final next = await library.page(
+      within: Within(playlist: id),
+      order: SongOrder.mine,
+      after: liked,
+    );
+    expect([for (final song in next) song.messageId], [3]);
   });
 
   group('a song from a chat that is not yours', () {
@@ -527,6 +671,21 @@ void main() {
       expect(await library.unfinished(), [(id: far.id, from: 0)]);
       await library.like(found, false);
       expect(await keys(), hasLength(2));
+    });
+
+    test('can come from a profile, where it has no post', () async {
+      Song from(String file) =>
+          song(0, chat: 5, unique: file, title: file, date: 1);
+      library.meet(const Chat(5, 'Sara', kind: ChatKind.person));
+      await library.like(from('a'), true, at: 1);
+      await library.like(from('b'), true, at: 2);
+      await library.like(from('b'), true, at: 3);
+      final songs = await library.page(
+        within: const Within(liked: true),
+        order: SongOrder.mine,
+      );
+      expect([for (final s in songs) s.title], ['b', 'a']);
+      expect(songs.every((s) => s.messageId < 0), isTrue);
     });
 
     test('from a profile never takes the place of another', () async {

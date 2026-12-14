@@ -59,5 +59,20 @@ class Settings extends Notifier<Map<String, Object?>> {
     return _later();
   }
 
+  /// Drops all settings whose name starts with [prefix].
+  Future<void> forget(String prefix) async {
+    final file = await _file();
+    if (!file.existsSync() && !state.keys.any((k) => k.startsWith(prefix))) {
+      return;
+    }
+    await _loaded;
+    if (!ref.mounted) return;
+    state = {
+      for (final MapEntry(:key, :value) in state.entries)
+        if (!key.startsWith(prefix)) key: value,
+    };
+    if (!await _later() && file.existsSync()) await file.delete();
+  }
+
   Future<bool> _later() => _saving = _saving.then((_) => _save());
 }

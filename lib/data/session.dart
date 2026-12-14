@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart' hide Downloads;
 import 'package:gramix/data/library/library_sync.dart';
+import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
@@ -828,6 +829,12 @@ class SessionController extends Notifier<SessionState> {
   Future<void> _deleteAccount() async {
     final folder = (await _folders).data;
     _deleteLibrary(folder);
+    if (ref.mounted) {
+      final settings = ref.read(settingsProvider.notifier);
+      await settings.forget('order ');
+      await settings.forget('speed ');
+      await settings.forget('searches');
+    }
   }
 
   /// Closes Telegram. The library stays, unless we sign out or [forget] it.
