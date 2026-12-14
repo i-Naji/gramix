@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:tdlib/td_raw.dart' as td;
 
 import 'package:gramix/data/telegram/folders.dart';
+import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
@@ -130,6 +131,8 @@ abstract interface class TelegramClient {
   /// New, edited and deleted messages, from all chats.
   Stream<Json> get messageUpdates;
 
+  /// The song with a file id for this session, or null if it was deleted.
+  Future<Song?> refresh(Song song);
   Future<void> logout();
 
   Future<void> ended();
@@ -302,6 +305,7 @@ class Telegram implements TelegramClient {
 
   @override
   Future<Chat?> chat(int chatId) async {
+    await loadChat(call, chatId);
     final chat = await call({'@type': 'getChat', 'chat_id': chatId});
     final me = _me ??= call({'@type': 'getMe'}).then((me) => me['id'] as int);
     try {
@@ -314,6 +318,9 @@ class Telegram implements TelegramClient {
 
   @override
   Stream<Json> get messageUpdates => _posts.stream;
+
+  @override
+  Future<Song?> refresh(Song song) => refreshSong(call, song);
 }
 
 Json loginRequest(String state, String value) => switch (state) {
@@ -372,6 +379,7 @@ Future<ChatAudioPage> chatAudioPage(
   bool newer = false,
   String query = '',
 }) async {
+  await loadChat(call, chatId);
   final page = await call({
     '@type': 'searchChatMessages',
     'chat_id': chatId,

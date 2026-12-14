@@ -203,4 +203,9 @@ class FakeClient implements TelegramClient {
   Song? fresh;
 
   bool finds = false;
+  @override
+  Future<Song?> refresh(Song song) async {
+    log.add('refresh');
+    return finds ? song.withFile(9) : fresh;
+  }
 }
