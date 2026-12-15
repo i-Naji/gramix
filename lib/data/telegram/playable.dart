@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:gramix/data/telegram/covers.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/data/telegram/telegram_bytes.dart';
 import 'package:gramix/playback/playback.dart';
@@ -40,7 +41,10 @@ Playable playable(
       final (client, now) = await current();
       return TelegramBytes(client.call, now, client.fileUpdates(now.fileId));
     },
-    cover: null,
+    cover: () async {
+      final (client, now) = await current();
+      return Covers(client.call).file(now);
+    },
   );
 }
 

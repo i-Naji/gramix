@@ -116,6 +116,8 @@ class FakeClient implements TelegramClient {
   Completer<int>? hanging;
 
   Completer<void>? closing;
+  @override
+  Future<Uri?> chatPhoto(int chatId) async => null;
 
   Uri? link;
 

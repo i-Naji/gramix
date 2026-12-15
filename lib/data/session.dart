@@ -830,6 +830,8 @@ class SessionController extends Notifier<SessionState> {
   Future<void> _deleteAccount() async {
     final folder = (await _folders).data;
     _deleteLibrary(folder);
+    final covers = Directory('${(await _folders).cache}/covers');
+    if (covers.existsSync()) await covers.delete(recursive: true);
     if (ref.mounted) {
       final settings = ref.read(settingsProvider.notifier);
       await settings.forget('order ');

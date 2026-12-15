@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:tdlib/td_raw.dart' as td;
 
+import 'package:gramix/data/telegram/covers.dart';
 import 'package:gramix/data/telegram/folders.dart';
 import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/proxy.dart';
@@ -127,6 +128,8 @@ abstract interface class TelegramClient {
   List<Folder>? get folders;
   Future<List<int>> folderChats(int folder);
   Future<List<int>> archivedChats();
+
+  Future<Uri?> chatPhoto(int chatId);
 
   /// New, edited and deleted messages, from all chats.
   Stream<Json> get messageUpdates;
@@ -313,6 +316,17 @@ class Telegram implements TelegramClient {
     } catch (_) {
       _me = null;
       rethrow;
+    }
+  }
+
+  @override
+  Future<Uri?> chatPhoto(int chatId) async {
+    try {
+      await loadChat(call, chatId);
+      final chat = await call({'@type': 'getChat', 'chat_id': chatId});
+      return Covers(call).download(chat['photo']?['big']?['id'] as int?);
+    } catch (_) {
+      return null;
     }
   }
 
