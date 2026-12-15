@@ -5,10 +5,13 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gramix/data/library/far_list.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart' hide Downloads;
 import 'package:gramix/data/library/library_sync.dart';
+import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/settings.dart';
+import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
@@ -317,6 +320,28 @@ class SessionController extends Notifier<SessionState> {
         state = state.copyWith(issue: () => describe(error));
       }
     }
+  }
+
+  /// The client once the account is open. Connects if it has to.
+  Future<TelegramClient> _online() async {
+    if (_held) {
+      throw const NoConnection(
+        'Gramix is offline. Connect again in the settings.',
+      );
+    }
+    if (_client == null || state.stage != SessionStage.ready) {
+      try {
+        await _connect();
+      } catch (error) {
+        throw NoConnection(describe(error));
+      }
+    }
+    final client = _client;
+    if (client == null || state.stage != SessionStage.ready) {
+      throw const NoConnection('Connect to Telegram first.');
+    }
+    if (state.issue != null) state = state.copyWith(issue: () => null);
+    return client;
   }
 
   /// Runs one request at a time and keeps its error in [SessionState.issue].
@@ -769,6 +794,64 @@ class SessionController extends Notifier<SessionState> {
       issue: () => 'You were signed out on another device.',
     );
   }
+
+  /// The sharp cover, if we are online.
+  Future<Uri?> cover(Song song) async {
+    final now = client;
+    if (now == null || state.stage != SessionStage.ready) return null;
+    if (song.messageId < 0) return null;
+    return _playable(() => now, song).cover!();
+  }
+
+  /// The rest of a list, for the queue.
+  SongSource sourceOf(SongList list) =>
+      (after, {required shuffled, required backwards}) async {
+        if (list.far) {
+          final client = this.client;
+          if (client == null) {
+            throw const NoConnection('You are not connected.');
+          }
+          return [
+            for (final song in await farSongs(
+              client,
+              list,
+              after,
+              shuffled: shuffled,
+              backwards: backwards,
+            ))
+              playableFrom(song),
+          ];
+        }
+        final library = songs;
+        if (library == null) throw const Problem('The library is closed.');
+        Future<List<Song>> next() => nextSongs(
+          library,
+          client,
+          list,
+          after,
+          shuffled: shuffled,
+          backwards: backwards,
+        );
+        return [
+          for (final song in await (_library?.first(next) ?? next()))
+            playableFrom(song),
+        ];
+      };
+
+  /// A song the player can open.
+  Playable playableFrom(Song song) => _playable(_online, song);
+
+  Playable _playable(FutureOr<TelegramClient> Function() connect, Song song) =>
+      playable(
+        connect,
+        // Its file id can be from an earlier connection.
+        song.withFile(0),
+        onGone: () => unawaited(
+          _library?.library
+              .remove(song.chatId, [song.messageId])
+              .onError((_, _) {}),
+        ),
+      );
 
   LibrarySync _sync(String folder) {
     final audio = ref.read(playbackProvider);

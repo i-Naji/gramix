@@ -675,6 +675,31 @@ void main() {
   });
 
   group('staying offline', () {
+    Future<SessionController> ready() async {
+      final session = await start();
+      client
+        ..authorization = {'@type': 'authorizationStateReady'}
+        ..fresh = song(1).withFile(5);
+      await session.connect();
+      await until(() => now().library != null);
+      return session;
+    }
+
+    test('a song asked for while the proxy goes does not connect', () async {
+      final session = await ready();
+      client.closing = Completer();
+      final removed = session.removeProxy(now().proxy!);
+      await until(() => client.log.contains('close'));
+      await expectLater(
+        session.playableFrom(song(1)).open(),
+        throwsA(isA<NoConnection>()),
+      );
+      client.closing!.complete();
+      expect(await removed, isTrue);
+      expect(opened, 1);
+      expect(await store.read(key: 'proxy'), isNull);
+    });
+
     test('the next launch stays offline too', () async {
       await start(proxy: null, held: '1');
       expect((opened, now().direct), (0, Direct.unknown));
@@ -685,6 +710,28 @@ void main() {
       client.failure = const Problem('Proxy unavailable.');
       expect(await session.useProxy(ProxySettings.parse(link)), isFalse);
       expect(await store.read(key: 'proxy'), ProxySettings.parse(link).link);
+    });
+
+    test('a cover never connects', () async {
+      final session = await start();
+      expect(await session.cover(song(1)), isNull);
+      expect(opened, 0);
+    });
+
+    test('a failed connect is no fault of the song', () async {
+      final session = await ready();
+      await session.disconnect();
+      client.failure = const Problem('Proxy unavailable.');
+      await expectLater(
+        session.playableFrom(song(1)).open(),
+        throwsA(
+          isA<NoConnection>().having(
+            (e) => e.message,
+            'message',
+            'Proxy unavailable.',
+          ),
+        ),
+      );
     });
   });
 
@@ -1121,6 +1168,21 @@ void main() {
       expect(opened, 0);
       expect(now().stage, SessionStage.offline);
       expect(now().issue, contains('proxy'));
+    });
+
+    test('a failed connect keeps the songs and tries again on play', () async {
+      await before();
+      final cut = signedIn()..failure = const Problem('No.');
+      final session = await start(proxy: null, telegram: cut, data: folder);
+      await until(() => now().issue != null);
+      expect(now().stage, SessionStage.offline);
+      expect(now().library, isNotNull);
+      cut
+        ..failure = null
+        ..fresh = song(1).withFile(5);
+      await session.playableFrom(song(1)).open();
+      expect(now().stage, SessionStage.ready);
+      expect(now().issue, isNull);
     });
 
     test('an account that was removed elsewhere has to sign in', () async {

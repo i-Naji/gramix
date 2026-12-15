@@ -68,6 +68,31 @@ final picturesProvider = Provider<Pictures>((ref) {
   return Pictures();
 });
 
+class SongArt extends StatelessWidget {
+  const SongArt(
+    this.song, {
+    super.key,
+    this.file,
+    this.size = 46,
+    this.radius = 5,
+  });
+  final Song song;
+
+  final Uri? file;
+  final double size, radius;
+
+  @override
+  Widget build(BuildContext context) => _Picture(
+    name: song.uniqueId.isEmpty ? song.key : song.uniqueId,
+    file: file,
+    tiny: song.tinyCover,
+    find: (session) => session.cover(song),
+    icon: Icons.music_note_rounded,
+    size: size,
+    radius: radius,
+  );
+}
+
 /// The photo of a chat. Round, unless a [radius] is given.
 class ChatArt extends StatelessWidget {
   const ChatArt(this.chat, {super.key, this.size = 46, double? radius})
