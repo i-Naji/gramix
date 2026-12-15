@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/data/telegram/telegram_bytes.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/playback/range_server.dart';
+import 'package:gramix/playback/samples.dart';
 import 'package:just_audio/just_audio.dart';
 
 import 'fake_player.dart';
@@ -49,6 +53,13 @@ void main() {
     final response = await (await client.getUrl(uri)).close();
     await response.drain<void>();
     client.close(force: true);
+  }
+
+  Future<void> until(bool Function() done) async {
+    for (var i = 0; !done() && i < 200; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(done(), isTrue);
   }
 
   group('loading', () {
@@ -814,4 +825,777 @@ void main() {
     await settle();
     expect((title(), audio.error.value), ('B', null));
   });
+
+  test('scrubbing shows the place without moving the player', () async {
+    await start('A');
+    audio.scrub(const Duration(seconds: 40));
+    expect(audio.position.inSeconds, 40);
+    expect(player.count('seek'), 0);
+    audio.scrub(null);
+    expect(audio.position, Duration.zero);
+  });
+
+  group('trouble', () {
+    test('a stall keeps the place, and play goes on from there', () async {
+      shelf.onDisk = false;
+      await start('AB');
+      player.position = const Duration(seconds: 90);
+      shelf.last('A').failure = const Stalled();
+      await fetchCurrent();
+      player.fail(at: 0);
+      await settle();
+      expect(audio.error.value, 'Connection lost. Tap play to continue.');
+      expect((title(), player.playing), ('A', false));
+      await audio.play();
+      await settle();
+      expect(player.log.lastWhere((e) => e.startsWith('set')), endsWith('90'));
+      expect((title(), player.playing), ('A', true));
+      expect(audio.error.value, isNull);
+    });
+
+    test('a stall with sound left in the buffer waits for it', () async {
+      shelf.onDisk = false;
+      await start('A');
+      shelf.last('A').failure = const Stalled();
+      await fetchCurrent();
+      await settle();
+      expect(audio.error.value, isNull);
+      player.emit(ProcessingState.buffering);
+      await settle();
+      expect(audio.error.value, 'Connection lost. Tap play to continue.');
+    });
+
+    test('a song that does not play is skipped', () async {
+      player.loads.add(Completer()..future.ignore());
+      final bad = player.loads.single;
+      unawaited(audio.playAll(shelf.songs('ABC')));
+      await settle();
+      bad.completeError(PlayerException(1, 'codec', 0));
+      await settle();
+      expect(title(), 'B');
+      expect(player.playing, isTrue);
+      expect(audio.error.value, 'Skipped "A". This phone can\'t play it.');
+    });
+
+    group('a refusal by Telegram', () {
+      Playable refused(Problem why) => (
+        song: shelf.song('A').song,
+        open: () async => throw why,
+        cover: null,
+      );
+
+      test('is not blamed on the phone', () async {
+        const why = Problem('Telegram could not send this song.');
+        await audio.playAll([refused(why), shelf.song('B')]);
+        await settle();
+        expect(title(), 'B');
+        expect(audio.error.value, 'Skipped "A". ${why.message}');
+      });
+
+      test('to answer for a while keeps the song', () async {
+        final why = FloodWait(const Duration(seconds: 30));
+        await audio.playAll([refused(why), shelf.song('B')]);
+        await settle();
+        expect((title(), player.playing), ('A', false));
+        expect(audio.error.value, why.message);
+      });
+
+      test('to be reached keeps the song', () async {
+        const why = Unreachable();
+        await audio.playAll([refused(why), shelf.song('B')]);
+        await settle();
+        expect((title(), player.playing), ('A', false));
+        expect(audio.error.value, why.message);
+      });
+    });
+
+    test('three bad songs in a row stop the music', () async {
+      for (var i = 0; i < 5; i++) {
+        player.loads.add(
+          Completer<Duration?>()
+            ..future.ignore()
+            ..completeError(PlayerException(1, 'codec', 0)),
+        );
+      }
+      await start('ABCDE');
+      expect(player.count('set'), 3);
+      expect(player.playing, isFalse);
+      expect(audio.error.value, contains('"C"'));
+      expect(audio.loading.value, isFalse);
+    });
+
+    test('a deleted song leaves the queue and the next one plays', () async {
+      shelf.gone.add('A');
+      await start('ABC');
+      expect((title(), player.playing), ('B', true));
+      expect(audio.playQueue.value.entries.length, 2);
+      expect(audio.error.value, '"A" is no longer on Telegram.');
+    });
+
+    test('a deleted song that was alone stays to say so', () async {
+      shelf.gone.add('A');
+      await start('A');
+      expect((title(), player.playing), ('A', false));
+      expect(audio.loading.value, isFalse);
+      expect(audio.error.value, '"A" is no longer on Telegram.');
+    });
+
+    test('with repeat all, the first one follows a deleted last one', () async {
+      shelf.gone.add('C');
+      await start('ABC', at: 1);
+      await audio.setRepeatMode(AudioServiceRepeatMode.all);
+      await audio.skipToNext();
+      await settle();
+      expect((title(), player.playing), ('A', true));
+    });
+
+    test('a deleted last song leaves the one before it waiting', () async {
+      shelf.gone.add('B');
+      await start('AB', at: 1);
+      expect((title(), player.playing), ('A', false));
+      expect(audio.error.value, '"B" is no longer on Telegram.');
+    });
+
+    test('a broken next song waits for its turn', () async {
+      await start('ABC');
+      player.fail(at: 1);
+      await settle();
+      expect((title(), player.playing), ('A', true));
+      expect(audio.error.value, isNull);
+      expect(player.names, ['A']);
+    });
+
+    test('a dead local server is replaced, not blamed on the song', () async {
+      final servers = <RangeServer>[];
+      audio = Playback(
+        createPlayer: create,
+        openServer: () async {
+          servers.add(await RangeServer.open());
+          return servers.last;
+        },
+      );
+      shelf.onDisk = false;
+      await start('AB');
+      player.position = const Duration(seconds: 50);
+      await servers.single.close();
+      player.fail(at: 0);
+      await until(() => player.count('set') == 2);
+      await settle();
+      expect(servers.length, 2);
+      expect((title(), player.playing), ('A', true));
+      expect(player.position.inSeconds, 50);
+      expect(audio.error.value, isNull);
+    });
+  });
+
+  test('prefetch waits until the current song is loaded', () async {
+    shelf.onDisk = false;
+    await start('AB');
+    final a = shelf.last('A'), b = shelf.last('B');
+    expect((a.priority, b.priority), (32, 16));
+    a.loaded.value = 0.6;
+    expect(b.prefetches, 0);
+    expect(audio.loaded.value, 0.6);
+    a.loaded.value = 1;
+    a.loaded.value = 0.9;
+    a.loaded.value = 1;
+    expect(b.prefetches, 1);
+  });
+
+  group('lock screen', () {
+    test('shows previous, play or pause, and next', () async {
+      await start('AB');
+      final state = audio.playbackState.value;
+      expect(state.controls, [
+        MediaControl.skipToPrevious,
+        MediaControl.pause,
+        MediaControl.skipToNext,
+        isA<MediaControl>().having((c) => c.label, 'label', 'Turn shuffle on'),
+        isA<MediaControl>().having((c) => c.label, 'label', 'Repeat all'),
+      ]);
+      expect(state.androidCompactActionIndices, [0, 1, 2]);
+      await audio.customAction('repeat');
+      expect(audio.playbackState.value.controls.last.label, 'Repeat one');
+      await audio.customAction('shuffle');
+      expect(audio.playQueue.value.shuffled, isTrue);
+      await audio.pause();
+      await settle();
+      expect(audio.playbackState.value.controls[1], MediaControl.play);
+    });
+
+    test('the song shows at once, its cover when it is there', () async {
+      await start('AB');
+      expect(audio.mediaItem.value?.artUri, isNull);
+      final cover = Uri.file('/covers/a.jpg');
+      shelf.covers['A']!.complete(cover);
+      await settle();
+      expect(audio.mediaItem.value?.artUri, cover);
+    });
+
+    test('a cover that comes too late is ignored', () async {
+      await start('AB');
+      final late = shelf.covers['A']!;
+      player.runOn();
+      await settle();
+      late.complete(Uri.file('/covers/a.jpg'));
+      await settle();
+      expect((title(), audio.mediaItem.value?.artUri), ('B', null));
+    });
+
+    test('a cover that fails is only a missing cover', () async {
+      await start('A');
+      shelf.covers['A']!.completeError(StateError('gone'));
+      await settle();
+      expect((title(), audio.error.value), ('A', null));
+    });
+  });
+
+  group('on a slow connection', () {
+    test('next stops the download of the song it leaves', () async {
+      shelf.onDisk = false;
+      await start('ABC');
+      await audio.skipToNext();
+      await settle();
+      expect(shelf.last('A').closed, isTrue);
+      expect(shelf.last('B').closed, isFalse);
+    });
+
+    test('a tap does not wait for the next song to open', () async {
+      shelf.stuck.add('B');
+      await start('AB');
+      await start('C');
+      expect((title(), player.playing), ('C', true));
+    });
+
+    test('a stall that is over is not blamed later', () async {
+      shelf.onDisk = false;
+      await start('AB');
+      shelf.last('A').failure = const Stalled();
+      await fetchCurrent();
+      shelf.last('A').stalled = false;
+      player.emit(ProcessingState.buffering);
+      await settle();
+      expect((audio.error.value, player.playing), (null, true));
+      player.fail(at: 0);
+      await until(() => title() == 'B');
+      expect(audio.error.value, startsWith('Skipped "A"'));
+    });
+  });
+
+  group('locked screen', () {
+    late List<PlaybackState> states;
+    void record() {
+      states = [];
+      final sub = audio.playbackState.skip(1).listen(states.add);
+      addTearDown(sub.cancel);
+    }
+
+    test('skipping a bad song keeps the controls and the sound on', () async {
+      await start('ABC');
+      record();
+      player.fail(at: 0);
+      await settle();
+      expect(title(), 'B');
+      expect(
+        states.map((s) => s.processingState),
+        isNot(contains(AudioProcessingState.idle)),
+      );
+      expect(states.map((s) => s.playing), everyElement(isTrue));
+    });
+
+    test('a lost connection leaves a play button', () async {
+      shelf.onDisk = false;
+      await start('A');
+      shelf.last('A').failure = const Stalled();
+      await fetchCurrent();
+      record();
+      player.fail(at: 0);
+      await settle();
+      expect(
+        states.map((s) => s.processingState),
+        isNot(contains(AudioProcessingState.idle)),
+      );
+      expect(states.last.playing, isFalse);
+      expect(states.last.controls[1], MediaControl.play);
+    });
+
+    test('quick taps keep the controls', () async {
+      await start('A');
+      record();
+      player.loads.addAll([Completer(), Completer()]);
+      unawaited(audio.playAll(shelf.songs('B')));
+      await settle();
+      unawaited(audio.playAll(shelf.songs('C')));
+      await settle();
+      player.emit(ProcessingState.idle);
+      await settle();
+      expect(
+        states.map((s) => s.processingState),
+        isNot(contains(AudioProcessingState.idle)),
+      );
+    });
+
+    test('a song that starts never looks paused', () async {
+      record();
+      await start('A');
+      expect(states.map((s) => s.playing), everyElement(isTrue));
+      expect(states.last.processingState, AudioProcessingState.ready);
+    });
+
+    test('a song that loads paused is ready to play', () async {
+      await audio.playAll(shelf.songs('A'));
+      player.loads.add(Completer()..complete());
+      unawaited(audio.playAll(shelf.songs('B')));
+      await audio.pause();
+      await settle();
+      final state = audio.playbackState.value;
+      expect(state.processingState, AudioProcessingState.ready);
+      expect(state.playing, isFalse);
+    });
+
+    test('stop takes the controls away', () async {
+      await start('A');
+      await audio.stop();
+      expect(
+        audio.playbackState.value.processingState,
+        AudioProcessingState.idle,
+      );
+    });
+
+    test('a pause by the phone stays a pause', () async {
+      final servers = <RangeServer>[];
+      audio = Playback(
+        createPlayer: create,
+        openServer: () async {
+          servers.add(await RangeServer.open());
+          return servers.last;
+        },
+      );
+      shelf.onDisk = false;
+      await start('AB');
+      player.playing = false;
+      await settle();
+      await servers.single.close();
+      player.fail(at: 0);
+      await until(() => servers.length == 2 && !audio.loading.value);
+      await settle();
+      expect((title(), player.playing), ('A', false));
+      await audio.play();
+      await settle();
+      expect(player.playing, isTrue);
+    });
+  });
+
+  group('cancel', () {
+    test('stops the load and stays on the song', () async {
+      shelf.onDisk = false;
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('AB')));
+      await settle();
+      await audio.cancelLoading();
+      expect(audio.loading.value, isFalse);
+      expect(audio.cancelled.value, isTrue);
+      expect(audio.error.value, isNull);
+      expect(title(), 'A');
+      expect(audio.playbackState.value.playing, isFalse);
+      expect(shelf.last('A').closed, isTrue);
+      await audio.play();
+      await settle();
+      expect(audio.cancelled.value, isFalse);
+      expect((title(), player.playing), ('A', true));
+      expect(shelf.last('A').closed, isFalse);
+    });
+
+    test('a load that fails after it says nothing', () async {
+      shelf.onDisk = false;
+      final load = Completer<Duration?>();
+      player.loads.add(load);
+      unawaited(audio.playAll(shelf.songs('AB')));
+      await settle();
+      await audio.cancelLoading();
+      load.completeError(PlayerException(1, 'closed', 0));
+      await settle();
+      expect((title(), audio.error.value), ('A', null));
+      expect(audio.cancelled.value, isTrue);
+      await audio.play();
+      await settle();
+      expect((title(), player.playing), ('A', true));
+    });
+
+    test('play right after it still gets the song', () async {
+      shelf.onDisk = false;
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('A')));
+      await settle();
+      final cancel = audio.cancelLoading();
+      await Future.wait([cancel, audio.play()]);
+      await settle();
+      expect(player.playing, isTrue);
+      expect(shelf.last('A').closed, isFalse);
+      expect(audio.cancelled.value, isFalse);
+    });
+
+    test('a song that is there already is left alone', () async {
+      await start('A');
+      await audio.cancelLoading();
+      expect(audio.cancelled.value, isFalse);
+      expect(player.playing, isTrue);
+    });
+
+    test('the lock screen gets its play button back', () async {
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('A')));
+      await settle();
+      expect(player.processingState, ProcessingState.loading);
+      await audio.cancelLoading();
+      await settle();
+      final state = audio.playbackState.value;
+      expect(state.processingState, AudioProcessingState.ready);
+      expect(state.controls[1], MediaControl.play);
+    });
+
+    test('the song before can fail late without harm', () async {
+      shelf
+        ..onDisk = false
+        ..stuck.addAll('BC'.split(''));
+      await start('ABC');
+      unawaited(audio.jumpTo(id('B')));
+      await settle();
+      unawaited(audio.cancelLoading());
+      unawaited(audio.jumpTo(id('C')));
+      await settle();
+      shelf.last('A').failure = const Stalled();
+      await fetchCurrent().catchError((_) {});
+      await settle();
+      expect((title(), audio.loading.value), ('C', true));
+      expect(audio.error.value, isNull);
+    });
+
+    test('a song of another list can fail late too', () async {
+      shelf.onDisk = false;
+      await start('A');
+      shelf.stuck.add('B');
+      unawaited(audio.playAll(shelf.songs('B')));
+      await settle();
+      shelf.last('A').failure = const Stalled();
+      await fetchCurrent().catchError((_) {});
+      await settle();
+      expect((title(), audio.loading.value), ('B', true));
+      expect(audio.error.value, isNull);
+    });
+
+    test('pause and play while it loads reach the lock screen', () async {
+      shelf.stuck.add('A');
+      unawaited(audio.playAll(shelf.songs('A')));
+      await settle();
+      bool playing() => audio.playbackState.value.playing;
+      expect(playing(), isTrue);
+      await audio.pause();
+      await settle();
+      expect(playing(), isFalse);
+      unawaited(audio.play());
+      await settle();
+      expect(playing(), isTrue);
+    });
+
+    test('a speed chosen while it loads is there when it plays', () async {
+      final slow = Completer<Duration?>();
+      await start('A');
+      player.loads.add(slow);
+      unawaited(audio.playAll(shelf.songs('B')));
+      await settle();
+      await audio.setSpeed(1.5);
+      slow.complete(null);
+      await settle();
+      expect((title(), player.playing, player.speed), ('B', true, 1.5));
+    });
+
+    test('next goes on after it', () async {
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('AB')));
+      await settle();
+      await audio.cancelLoading();
+      await audio.skipToNext();
+      await settle();
+      expect((title(), player.playing), ('B', true));
+      expect(audio.cancelled.value, isFalse);
+    });
+  });
+
+  test('a song that loads says how far it is', () async {
+    shelf.onDisk = false;
+    final slow = Completer<Duration?>();
+    player.loads.add(slow);
+    unawaited(audio.playAll(shelf.songs('A')));
+    await settle();
+    shelf.last('A').loaded.value = .4;
+    expect((audio.loading.value, audio.loaded.value), (true, .4));
+    slow.complete(null);
+    await settle();
+    expect((audio.loading.value, audio.loaded.value), (false, .4));
+  });
+
+  test('ten seconds back and forward stay inside the song', () async {
+    player.duration = const Duration(seconds: 60);
+    await start('A');
+    await audio.rewind();
+    expect(player.position, Duration.zero);
+    await audio.fastForward();
+    await audio.fastForward();
+    expect(player.position.inSeconds, 20);
+    await audio.rewind();
+    expect(player.position.inSeconds, 10);
+    for (var i = 0; i < 9; i++) {
+      await audio.fastForward();
+    }
+    expect(player.position.inSeconds, 59);
+    expect(title(), 'A');
+  });
+
+  group('the length and the place in an MP3', () {
+    ProgressiveAudioSource source() =>
+        player.sources[player.index] as ProgressiveAudioSource;
+
+    test('are exact for a finished file', () async {
+      player.duration = const Duration(seconds: 180);
+      await start('A');
+      final options = source().options!;
+      expect(options.androidExtractorOptions!.mp3Flags, 4);
+      expect(options.darwinAssetOptions!.preferPreciseDurationAndTiming, true);
+      expect(audio.mediaItem.value!.duration!.inSeconds, 180);
+    });
+
+    test('come from Telegram while the song streams', () async {
+      shelf.onDisk = false;
+      player.duration = const Duration(seconds: 394);
+      await start('A');
+      expect(source().options, isNull);
+      expect(audio.mediaItem.value!.duration!.inSeconds, 200);
+      player.emit();
+      expect(audio.mediaItem.value!.duration!.inSeconds, 200);
+    });
+
+    test('go on after a length that was guessed too short', () async {
+      shelf.onDisk = false;
+      player.duration = const Duration(seconds: 33);
+      await start('A');
+      final seen = <int>[];
+      audio.positions.listen((at) => seen.add(at.inSeconds));
+      player.position = player.duration!;
+      player.beyond = const Duration(seconds: 33);
+      player.tick();
+      for (final at in [34, 35]) {
+        player.beyond = Duration(seconds: at);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      expect(seen.toSet(), containsAll([34, 35]));
+      expect(audio.position.inSeconds, 35);
+
+      await audio.pause();
+      await settle();
+      seen.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(seen, isEmpty);
+      expect(audio.position.inSeconds, 35);
+    });
+
+    test('are exact from the first skip after the download', () async {
+      shelf.onDisk = false;
+      await start('A');
+      player.position = const Duration(seconds: 50);
+      await audio.fastForward();
+      expect(player.log.last, 'seek 60 0');
+
+      shelf.onDisk = true;
+      shelf.last('A').complete = true;
+      final cover = Uri.file('/cover.jpg');
+      audio.mediaItem.add(audio.mediaItem.value!.copyWith(artUri: cover));
+      unawaited(audio.fastForward());
+      unawaited(audio.fastForward());
+      await settle();
+      expect(source().uri, Uri.file('/music/A'));
+      expect((player.position.inSeconds, player.playing), (80, true));
+      expect(audio.mediaItem.value!.artUri, cover);
+
+      final loads = player.count('set');
+      await audio.rewind();
+      expect(player.log.last, 'seek 70 0');
+      expect(player.count('set'), loads);
+    });
+
+    test('do not bring the cover of another song', () async {
+      shelf.onDisk = false;
+      shelf.stuck.add('B');
+      await start('AB');
+      audio.mediaItem.add(
+        audio.mediaItem.value!.copyWith(artUri: Uri.file('/a.jpg')),
+      );
+      unawaited(audio.skipToNext());
+      await settle();
+      expect(title(), 'B');
+      audio.mediaItem.add(
+        audio.mediaItem.value!.copyWith(artUri: Uri.file('/b.jpg')),
+      );
+      unawaited(audio.skipToPrevious());
+      await settle();
+      expect((title(), audio.mediaItem.value!.artUri), ('A', null));
+    });
+
+    test('need the whole file, not only its end', () async {
+      shelf.onDisk = false;
+      await start('A');
+      shelf.last('A').loaded.value = 1;
+      await audio.seek(const Duration(seconds: 30));
+      expect(player.count('set'), 1);
+      expect(player.log.last, 'seek 30 0');
+    });
+
+    test('are reported at once after the switch to the file', () async {
+      shelf.onDisk = false;
+      await start('A');
+      shelf.onDisk = true;
+      shelf.last('A').complete = true;
+      await audio.seek(const Duration(seconds: 30));
+      await settle();
+      final state = audio.playbackState.value;
+      expect(state.processingState, AudioProcessingState.ready);
+      expect(state.playing, isTrue);
+    });
+
+    test('can be longer than Telegram says', () async {
+      shelf.onDisk = false;
+      player.duration = const Duration(seconds: 400);
+      await start('A');
+      player.position = const Duration(seconds: 210);
+      player.tick();
+      await settle();
+      expect(audio.mediaItem.value!.duration!.inSeconds, 400);
+      await audio.fastForward();
+      expect(player.position.inSeconds, 220);
+    });
+
+    test('can be longer than anyone says', () async {
+      shelf.onDisk = false;
+      player.duration = const Duration(seconds: 100);
+      await start('A');
+      player.position = const Duration(seconds: 205);
+      player.tick();
+      await settle();
+      final length = audio.mediaItem.value!.duration!;
+      expect(length.inSeconds, greaterThan(205));
+      player.emit();
+      player.tick();
+      await settle();
+      expect(audio.mediaItem.value!.duration, length);
+    });
+
+    test('of the last song stay with it', () async {
+      shelf.onDisk = false;
+      await start('AB');
+      player.duration = const Duration(seconds: 400);
+      player.position = const Duration(seconds: 210);
+      player.seeking = Completer<void>();
+      unawaited(audio.skipToNext());
+      await settle();
+      player.tick();
+      await settle();
+      expect(title(), 'B');
+      expect(audio.mediaItem.value!.duration!.inSeconds, 200);
+    });
+
+    test('of a sample can be changed', () async {
+      final bytes = SampleBytes(Sample.surf, Uint8List(100));
+      await audio.playAll([
+        (song: Sample.surf.song, open: () => bytes, cover: null),
+      ]);
+      await settle();
+      await audio.seek(const Duration(seconds: 30));
+      expect(player.position.inSeconds, 30);
+    });
+
+    test('never go back with a step forward', () async {
+      player.duration = const Duration(seconds: 100);
+      await start('A');
+      player.position = const Duration(seconds: 105);
+      await audio.fastForward();
+      expect(player.position.inSeconds, 105);
+    });
+
+    test('are guessed on Android when nobody knows them', () async {
+      final song = shelf.song('A');
+      final item = (
+        song: Song.fromJson(song.song.toJson()..['duration'] = 0),
+        open: song.open,
+        cover: song.cover,
+      );
+      await audio.playAll([item]);
+      await settle();
+      expect(source().options?.androidExtractorOptions, isNull);
+
+      // The guess can be too short, then the clock goes on.
+      player.duration = player.position = const Duration(seconds: 33);
+      player.beyond = const Duration(seconds: 40);
+      final seen = <Duration?>[];
+      audio.mediaItem.listen((item) => seen.add(item?.duration));
+      for (var i = 0; i < 4; i++) {
+        player.tick();
+        await settle();
+      }
+      expect(audio.position.inSeconds, 40);
+      expect(seen.toSet().length, lessThanOrEqualTo(2));
+      expect(seen.last!.inSeconds, greaterThan(40));
+    });
+
+    test('stay as they are when the file is gone again', () async {
+      shelf.onDisk = false;
+      await start('A');
+      shelf.last('A').complete = true;
+      await audio.seek(const Duration(seconds: 30));
+      await audio.seek(const Duration(seconds: 40));
+      expect(player.position.inSeconds, 40);
+      expect(player.count('set'), 2);
+    });
+  });
+
+  test('a pause holds while the song goes back to its start', () async {
+    await start('A');
+    await audio.pause();
+    player.processingState = ProcessingState.completed;
+    final back = player.seeking = Completer<void>();
+    unawaited(audio.play());
+    await settle();
+    await audio.pause();
+    back.complete();
+    await settle();
+    expect(player.playing, isFalse);
+  });
+
+  test('a chat can have its own speed', () async {
+    audio.speedOf = (song) => song.title == 'B' ? 1.5 : null;
+    await start('ABC');
+    await audio.setSpeed(1.2);
+    await audio.skipToNext();
+    await settle();
+    expect((title(), player.speed), ('B', 1.5));
+    await audio.setSpeed(2);
+    await audio.skipToNext();
+    await settle();
+    expect((title(), player.speed), ('C', 1.2));
+  });
+
+  test(
+    'a song that still plays keeps its speed while the next loads',
+    () async {
+      audio.speedOf = (song) => song.title == 'B' ? 2 : null;
+      shelf.stuck.add('B');
+      await start('A');
+      unawaited(audio.playAll(shelf.songs('B')));
+      await settle();
+      expect((title(), audio.speed.value), ('B', 2));
+      expect((player.playing, player.speed), (true, 1));
+      shelf.stuck.clear();
+      await start('B');
+      expect((player.playing, player.speed), (true, 2));
+    },
+  );
 }
