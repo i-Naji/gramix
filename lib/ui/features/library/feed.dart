@@ -1,10 +1,137 @@
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
+import 'package:gramix/data/session.dart';
+import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/playback/listening.dart';
+import 'package:gramix/playback/playback.dart';
+
+final libraryProvider = Provider<Library?>(
+  (ref) => ref.watch(sessionProvider.select((s) => s.library?.library)),
+);
+
+/// Starts empty for each account. A plain stream provider keeps old data.
+Provider<AsyncValue<T>> _from<T>(Stream<T> Function(Library library) find) {
+  final each = StreamProvider.autoDispose.family<T, Library>(
+    (ref, library) => find(library),
+  );
+  return Provider((ref) {
+    final library = ref.watch(libraryProvider);
+    return library == null ? AsyncLoading<T>() : ref.watch(each(library));
+  });
+}
+
+/// Every chat with music, also the archived ones.
+final everyChatProvider = _from((library) => library.chats());
+
+/// Without the archived ones, unless you want to see them.
+final chatsProvider = Provider<AsyncValue<List<ChatSongs>>>((ref) {
+  final every = ref.watch(everyChatProvider);
+  final folders = ref.watch(chatFoldersProvider);
+  if (folders.isLoading) return const AsyncLoading();
+  final hidden = null;
+  if (hidden == null) return every;
+  return every.whenData(
+    (chats) => [
+      for (final c in chats)
+        if (!hidden.chats.contains(c.chat.id)) c,
+    ],
+  );
+});
+
+final chatFoldersProvider = _from((library) => library.folders());
+final recentProvider = _from((library) => library.recent(20));
+final artistsProvider = _from((library) => library.artists());
+final artistSongProvider = FutureProvider.autoDispose.family<Song?, String>((
+  ref,
+  name,
+) async {
+  // A new song can bring a new picture.
+  ref.watch(artistsProvider);
+  return ref.watch(libraryProvider)?.newestOf(name);
+});
+final playlistsProvider = _from((library) => library.playlists());
 
 typedef Section = ({bool liked, bool saved, Smart? smart});
 
 Section smartSection(Smart list) => (liked: false, saved: false, smart: list);
 
-final smartCountProvider = StreamProvider.family<int, Smart>(
-  (ref, smart) => Stream.value(0),
+/// The song on top of a list, for its picture.
+final topSongProvider = FutureProvider.autoDispose.family<Song?, Section>((
+  ref,
+  section,
+) async {
+  final (:liked, :saved, :smart) = section;
+  if (smart != null) {
+    ref.watch(smartCountProvider(smart));
+  } else if (!saved) {
+    ref.watch(songCountProvider(liked));
+  }
+  final within = Within(liked: liked, saved: saved, smart: smart);
+  final songs = await ref
+      .watch(libraryProvider)
+      ?.page(within: within, order: within.order, limit: 1);
+  return songs?.firstOrNull;
+});
+
+final chatProvider = Provider.family<Chat?, int>((ref, id) {
+  final mine = ref.watch(everyChatProvider).value;
+  if (mine == null) return null;
+  return mine.where((c) => c.chat.id == id).firstOrNull?.chat ??
+      ref.watch(libraryProvider)?.met(id) ??
+      ref.watch(_strangerProvider(id)).value;
+});
+
+/// A chat you are not in, but have songs from.
+final _strangerProvider = FutureProvider.autoDispose.family<Chat?, int>(
+  (ref, id) async => ref.watch(libraryProvider)?.chat(id),
 );
+
+final likesProvider = StreamProvider<Set<String>>(
+  (ref) => ref.watch(libraryProvider)?.likes() ?? Stream.value(const {}),
+);
+
+final songCountProvider = StreamProvider.family<int, bool>(
+  (ref, liked) =>
+      ref.watch(libraryProvider)?.count(within: Within(liked: liked)) ??
+      Stream.value(0),
+);
+
+final smartCountProvider = StreamProvider.family<int, Smart>(
+  (ref, smart) =>
+      ref.watch(libraryProvider)?.count(within: Within(smart: smart)) ??
+      Stream.value(0),
+);
+
+/// The current song, playing or not.
+final currentSongProvider = StreamProvider<Song?>((ref) {
+  final audio = ref.watch(playbackProvider);
+  return audio.mediaItem
+      .map((_) => audio.playQueue.value.current?.item.song)
+      .distinct((a, b) => a?.key == b?.key);
+});
+
+/// Saves what was played. It has to be watched to work.
+final historyProvider = Provider<void>((ref) {
+  final audio = ref.watch(playbackProvider);
+  final library = ref.watch(libraryProvider);
+  if (library == null) return;
+  final listening = Listening((song) => library.listened(song).ignore());
+  String? last;
+  final playing = audio.playbackState.listen((state) {
+    final song = audio.playQueue.value.current?.item.song;
+    listening.update(
+      song,
+      playing:
+          state.playing && state.processingState == AudioProcessingState.ready,
+      at: state.updatePosition,
+    );
+    if (!state.playing || song == null || song.key == last) return;
+    last = song.key;
+    library.played(song).ignore();
+  });
+  ref.onDispose(() {
+    playing.cancel();
+    listening.stop();
+  });
+});

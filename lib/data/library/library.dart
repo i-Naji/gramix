@@ -211,6 +211,14 @@ class Library {
   /// Chats found on Telegram since the start.
   final _met = <int, Chat>{};
   void meet(Chat chat) => _met[chat.id] = chat;
+  Chat? met(int id) => _met[id];
+
+  Future<Chat?> chat(int id) async {
+    final row = await (db.select(
+      db.chats,
+    )..where((c) => c.id.equals(id))).getSingleOrNull();
+    return row == null ? null : _chat(row);
+  }
 
   Future<void> describe(Chat chat) =>
       (db.update(db.chats)..where((c) => c.id.equals(chat.id))).write(
