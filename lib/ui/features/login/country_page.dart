@@ -2,6 +2,7 @@ import 'package:country_picker/country_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
+import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/login/phone_number.dart';
 
 /// Without the second name some have in brackets.
@@ -95,26 +96,39 @@ class _CountryPageState extends State<CountryPage> {
     } else {
       found.forEach(add);
     }
+    final search = SearchField(
+      controller: _search,
+      hint: 'Country or calling code',
+      onChanged: (_) {
+        setState(() {});
+        if (_scroll.hasClients) _scroll.jumpTo(0);
+      },
+    );
     final flat = MediaQuery.sizeOf(context).height < 600;
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
         toolbarHeight: flat ? 32 + 24 * large : null,
-        title: const Text(
-          'Choose country',
-          style: TextStyle(
-            fontSize: 20,
-            letterSpacing: -.2,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
+        title: flat
+            ? search
+            : const Text(
+                'Choose country',
+                style: TextStyle(
+                  fontSize: 20,
+                  letterSpacing: -.2,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
       ),
       body: SafeArea(
         bottom: false,
         child: Column(
           children: [
             if (!flat)
-              Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 8)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: search,
+              ),
             Expanded(
               child: found.isEmpty
                   ? const Center(child: Hint('No country found'))
