@@ -1,5 +1,7 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/telegram.dart';
@@ -135,3 +137,19 @@ final historyProvider = Provider<void>((ref) {
     listening.stop();
   });
 });
+
+/// The progress of the indexer, or null when there is nothing to say.
+String? searchNote(BuildContext context, IndexStatus index) => switch (index) {
+  (stage: IndexStage.waiting, :final until?) =>
+    'Telegram asked us to wait until '
+        '${TimeOfDay.fromDateTime(until).format(context)}',
+  (stage: IndexStage.running || IndexStage.waiting, until: _) =>
+    'Still looking for songs',
+  (stage: IndexStage.retrying, until: _) => 'Connection lost, trying again',
+  (stage: IndexStage.failed, until: _) =>
+    'The search for songs stopped. It goes on when you connect again.',
+  (stage: IndexStage.damaged, until: _) =>
+    'The list of songs on this phone is damaged. You can make a new one on the '
+        'Home page.',
+  _ => null,
+};

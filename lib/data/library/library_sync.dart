@@ -113,6 +113,29 @@ class LibrarySync {
     } while (_findAgain);
   }
 
+  final _freshened = <int, DateTime>{};
+
+  /// Loads the newest posts of a chat, for their views and reactions.
+  Future<void> freshen(int chat) async {
+    final client = _client, last = _freshened[chat];
+    if (client == null) return;
+    _indexer?.prefer(chat);
+    if (last != null && clock().difference(last).abs() < _stale) return;
+    _freshened[chat] = clock();
+    try {
+      // A song that is loading goes first.
+      for (var i = 0; i < 40 && busy(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      if (_client != client) throw const Problem('We went offline.');
+      if (_client != client) return;
+    } catch (_) {
+      _freshened.remove(chat);
+    }
+  }
+
+  void leave(int chat) => _indexer?.release(chat);
+
   /// Drops the client. The songs stay.
   Future<void> detach() async {
     final live = _live;

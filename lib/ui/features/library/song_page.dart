@@ -1,0 +1,245 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/indexer.dart';
+import 'package:gramix/data/library/library.dart';
+import 'package:gramix/data/library/library_sync.dart';
+import 'package:gramix/data/library/song_list.dart';
+import 'package:gramix/data/session.dart';
+import 'package:gramix/data/settings.dart';
+import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/ui/core/empty.dart';
+import 'package:gramix/ui/core/glass.dart';
+import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/core/top.dart';
+import 'package:gramix/ui/features/library/song_actions.dart';
+import 'package:gramix/ui/features/library/song_pager.dart';
+import 'package:gramix/ui/features/library/song_row.dart';
+import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/sorting.dart';
+
+/// A long list of songs, such as a chat, an artist or a playlist.
+class SongPage extends ConsumerStatefulWidget {
+  const SongPage({
+    super.key,
+    required this.title,
+    required this.within,
+    this.chat,
+    this.empty = const Empty(
+      Icons.music_note_outlined,
+      'No songs yet',
+      'Songs show up here once Gramix finds them in your chats.',
+    ),
+  });
+  final String title;
+  final Within within;
+
+  final Chat? chat;
+  final Empty empty;
+  @override
+  ConsumerState<SongPage> createState() => _SongPageState();
+}
+
+class _SongPageState extends ConsumerState<SongPage> {
+  final _scroll = ScrollController();
+  final _query = TextEditingController();
+  Timer? _typing;
+  bool _searching = false, _sorted = false;
+  late var _pager = _open(
+    ref.read(libraryProvider)!,
+    savedOrder(ref.read(settingsProvider), widget.within),
+  );
+
+  SongPager _open(Library library, SongOrder? order) => SongPager(
+    library,
+    within: widget.within,
+    order: order,
+    canMove: () => _atTop,
+  );
+
+  /// Opens the list again after a damaged library was replaced.
+  void _reopen(Library library) {
+    // Playlist ids start again in a new library.
+    final route = ModalRoute.of(context);
+    if (widget.within.playlist != null && route != null && !route.isFirst) {
+      final pages = Navigator.of(context);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route.isActive) pages.removeRoute(route);
+      });
+      return;
+    }
+    final old = _pager;
+    setState(() => _pager = _open(library, old.order));
+    if (old.query.isNotEmpty) unawaited(_pager.search(old.query));
+    old.dispose();
+  }
+
+  LibrarySync? _sync;
+
+  bool get _atTop => !_scroll.hasClients || _scroll.offset < 40;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync = ref.read(sessionProvider).library;
+    _scroll.addListener(() {
+      if (_atTop) unawaited(_pager.catchUp());
+    });
+    unawaited(
+      ref.read(settingsProvider.notifier).loaded.then((_) {
+        if (!mounted || _sorted) return;
+        final order = savedOrder(ref.read(settingsProvider), widget.within);
+        if (order != null && order != _pager.order) _pager.sort(order);
+      }),
+    );
+    if (widget.within.chat case final chat?) {
+      unawaited(ref.read(sessionProvider).library?.freshen(chat));
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.within.chat case final chat?) _sync?.leave(chat);
+    _typing?.cancel();
+    _pager.dispose();
+    _scroll.dispose();
+    _query.dispose();
+    super.dispose();
+  }
+
+  void _search(String text) {
+    ref.read(sessionProvider).library?.hold();
+    _typing?.cancel();
+    _typing = Timer(searchPause, _searchNow);
+  }
+
+  /// Runs a waiting search now, before the list is played or downloaded.
+  Future<void> _searchNow() async {
+    _typing?.cancel();
+    if (_query.text == _pager.query) return _pager.ready;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    await _pager.search(_query.text);
+  }
+
+  Future<void> _play(int index) async {
+    FocusScope.of(context).unfocus();
+    final query = _pager.query, order = _pager.order;
+    if (isShuffled(ref)) {
+      await playWithin(
+        ref,
+        widget.within,
+        from: _pager.songs[index],
+        query: query,
+        order: order,
+      );
+      return;
+    }
+    final (songs, start) = _pager.queueFrom(index);
+    await playSongs(
+      ref,
+      songs,
+      start: start,
+      list: SongList(widget.within, query: query, order: order),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(libraryProvider, (_, now) {
+      if (now != null) _reopen(now);
+    });
+    final sync = ref.watch(sessionProvider.select((s) => s.library));
+    // Needed for a tap on the status bar or on the tab.
+    return PrimaryScrollController(
+      controller: _scroll,
+      child: Scaffold(
+        body: BackdropGroup(
+          child: ListenableBuilder(
+            listenable: Listenable.merge([_pager, ?sync?.status]),
+            builder: (context, _) {
+              final songs = _pager.songs;
+              final index =
+                  sync?.status.value ?? (stage: IndexStage.idle, until: null);
+              final note = _note(index), empty = _empty(index);
+              return CustomScrollView(
+                controller: _scroll,
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  if (_searching)
+                    PinnedHeaderSliver(
+                      child: Frost(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                          child: SearchField(
+                            controller: _query,
+                            autofocus: true,
+                            hint: 'Song or artist',
+                            busy: !_pager.loaded,
+                            onChanged: _search,
+                            onClear: _searchNow,
+                          ),
+                        ),
+                      ),
+                    ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                    sliver: SliverList.list(
+                      children: [
+                        if (_pager.hasSongs || _query.text.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                        ],
+                        if (note != null) Hint(note),
+                      ],
+                    ),
+                  ),
+                  if (empty != null)
+                    EmptySliver(empty)
+                  else if (!_pager.loaded && songs.isEmpty)
+                    const SliverToBoxAdapter(),
+                  SliverPrototypeExtentList.builder(
+                    prototypeItem: songRowSize,
+                    itemCount: songs.length,
+                    itemBuilder: (context, i) {
+                      if (i >= songs.length - 40) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) unawaited(_pager.more());
+                        });
+                      }
+                      return SongRow(
+                        songs[i],
+                        playlist: widget.within.playlist,
+                        onTap: () => _play(i),
+                      );
+                    },
+                  ),
+                  if (_pager.loaded) SliverToBoxAdapter(),
+                  if (empty == null) const SliverToBoxAdapter(child: EndRoom()),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Says why there are no songs, unless the search still runs.
+  Empty? _empty(IndexStatus index) {
+    if (!_pager.loaded || _pager.hasSongs) return null;
+    if (_query.text.trim().isNotEmpty) {
+      return noMatches(() {
+        _query.clear();
+        _searchNow();
+      });
+    }
+    final mine = widget.within.isMine;
+    return mine || searchNote(context, index) == null ? widget.empty : null;
+  }
+
+  String? _note(IndexStatus index) {
+    if (!_pager.loaded || _pager.hasSongs) return null;
+    return _query.text.trim().isEmpty ? searchNote(context, index) : null;
+  }
+}

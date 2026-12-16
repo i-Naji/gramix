@@ -59,6 +59,7 @@ class SongPager extends ChangeNotifier {
   int get count => totals.songs;
 
   bool counted = false;
+  bool get hasSongs => songs.isNotEmpty || count > 0;
 
   bool loaded = false;
 
@@ -74,6 +75,8 @@ class SongPager extends ChangeNotifier {
 
   Song? _last;
   bool _end = false, _late = false, _gone = false;
+
+  Future<void> get ready => _loading ?? Future.value();
 
   int _turn = 0, _searches = 0;
   Future<void>? _more, _loading;
