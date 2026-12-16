@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:gramix/data/library/library.dart';
@@ -48,6 +49,7 @@ class SongPager extends ChangeNotifier {
   final Duration pause;
 
   static const _size = 100;
+  static const _queue = 500, _before = 100;
 
   List<Song> songs = [];
 
@@ -206,6 +208,15 @@ class SongPager extends ChangeNotifier {
     _add(page);
     _end = page.length < _size;
     notifyListeners();
+  }
+
+  /// The songs to play when the one at [index] is tapped.
+  (List<Song>, int) queueFrom(int index) {
+    final from = max(0, index - _before);
+    return (
+      songs.sublist(from, min(songs.length, from + _queue)),
+      index - from,
+    );
   }
 
   /// Empty when the library was closed.
