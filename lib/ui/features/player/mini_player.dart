@@ -1,0 +1,181 @@
+import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:gramix/data/telegram/song.dart';
+import 'package:gramix/playback/playback.dart';
+import 'package:gramix/ui/core/fit.dart';
+import 'package:gramix/ui/core/glass.dart';
+import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/core/look.dart';
+import 'package:gramix/ui/core/pictures.dart';
+import 'package:gramix/ui/features/player/controls.dart';
+import 'package:gramix/ui/features/player/seek_bar.dart';
+
+/// The small player above the tab bar.
+class MiniPlayer extends StatelessWidget {
+  const MiniPlayer(
+    this.audio, {
+    super.key,
+    this.folded = false,
+    required this.onOpen,
+    required this.onDrag,
+    required this.onDragEnd,
+    required this.onDismiss,
+  });
+  final Playback audio;
+
+  final bool folded;
+  final VoidCallback onOpen;
+  final GestureDragUpdateCallback onDrag;
+  final GestureDragEndCallback onDragEnd;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) => _Playing(
+    audio,
+    builder: (_, _) {
+      final card = GestureDetector(
+        onVerticalDragUpdate: onDrag,
+        onVerticalDragEnd: onDragEnd,
+        onHorizontalDragEnd: (d) {
+          final speed = d.primaryVelocity ?? 0;
+          if (speed < -250) audio.skipToNext();
+          if (speed > 250) audio.skipToPrevious();
+        },
+        child: Glass(
+          radius: BorderRadius.circular(24),
+          child: InkWell(
+            onTap: onOpen,
+            highlightColor: Colors.transparent,
+            child: MiniFace(audio, folded: folded, onDismiss: onDismiss),
+          ),
+        ),
+      );
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(miniSide, 4, miniSide, 8),
+        child: card,
+      );
+    },
+  );
+}
+
+const miniSide = 10.0;
+
+class _Playing extends StatelessWidget {
+  const _Playing(this.audio, {required this.builder});
+  final Playback audio;
+  final Widget Function(MediaItem item, Song song) builder;
+  @override
+  Widget build(BuildContext context) => StreamBuilder<MediaItem?>(
+    stream: audio.mediaItem,
+    initialData: audio.mediaItem.value,
+    builder: (context, snapshot) {
+      final item = snapshot.data;
+      final song = audio.playQueue.value.current?.item.song;
+      return item == null || song == null
+          ? const SizedBox.shrink()
+          : builder(item, song);
+    },
+  );
+}
+
+/// The content of the small player.
+class MiniFace extends StatelessWidget {
+  const MiniFace(this.audio, {super.key, required this.folded, this.onDismiss});
+  final Playback audio;
+  final bool folded;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = context.look;
+    final small = MediaQuery.sizeOf(context).width < 350;
+    final cover = context.fit(48, 42), pad = context.fit(9, 6);
+    return _Playing(
+      audio,
+      builder: (item, song) => Padding(
+        padding: EdgeInsets.fromLTRB(10, pad, 8, pad),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                SongArt(song, file: item.artUri, size: cover, radius: 10),
+                SizedBox(width: small ? 8 : context.fit(12, 10)),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(
+                        hint: 'Open the player',
+                        customSemanticsActions: {
+                          const CustomSemanticsAction(
+                            label: 'Close the player',
+                          ): ?onDismiss,
+                        },
+                        child: Line.title(item.title, size: 16),
+                      ),
+                      Line(item.artist ?? '', size: 14),
+                    ],
+                  ),
+                ),
+                Row(
+                  children: [
+                    PreviousButton(audio),
+                    PlayButton(audio),
+                    NextButton(audio),
+                  ],
+                ),
+              ],
+            ),
+            PlayerError(audio),
+            AnimatedSize(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              alignment: Alignment.topCenter,
+              curve: Curves.easeOutCubic,
+              // The time over the finger stands above this row.
+              clipBehavior: Clip.none,
+              child: folded
+                  ? const SizedBox(width: double.infinity)
+                  : _place(look, song, item.duration, small: small),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _place(
+    Look look,
+    Song song,
+    Duration? length, {
+    required bool small,
+  }) => MediaQuery.withClampedTextScaling(
+    maxScaleFactor: 1.4,
+    child: Row(
+      children: [
+        Expanded(
+          child: SeekBar(
+            audio,
+            key: ValueKey(song.key),
+            length: length ?? Duration.zero,
+            height: 44,
+            paint: (at, loaded) => LinePainter(look, at: at, loaded: loaded),
+            builder: (track, at, all) => Row(
+              children: [
+                at,
+                const SizedBox(width: 10),
+                Expanded(child: track),
+                if (!small) ...[const SizedBox(width: 10), all],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+      ],
+    ),
+  );
+}
