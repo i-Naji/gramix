@@ -18,6 +18,9 @@ TextDirection directionOf(String text) {
       : TextDirection.ltr;
 }
 
+bool hasLargeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(10) > 12;
+
 /// One line of text that fades out where it doesn't fit.
 class Line extends StatelessWidget {
   const Line(
