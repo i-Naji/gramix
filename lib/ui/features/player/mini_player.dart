@@ -9,6 +9,7 @@ import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/player/controls.dart';
+import 'package:gramix/ui/features/player/player_lift.dart';
 import 'package:gramix/ui/features/player/seek_bar.dart';
 
 /// The small player above the tab bar.
@@ -21,8 +22,10 @@ class MiniPlayer extends StatelessWidget {
     required this.onDrag,
     required this.onDragEnd,
     required this.onDismiss,
+    this.places,
   });
   final Playback audio;
+  final PlayerPlaces? places;
 
   final bool folded;
   final VoidCallback onOpen;
@@ -43,17 +46,38 @@ class MiniPlayer extends StatelessWidget {
           if (speed > 250) audio.skipToPrevious();
         },
         child: Glass(
+          key: places?.card,
           radius: BorderRadius.circular(24),
           child: InkWell(
             onTap: onOpen,
             highlightColor: Colors.transparent,
-            child: MiniFace(audio, folded: folded, onDismiss: onDismiss),
+            child: MiniFace(
+              audio,
+              folded: folded,
+              places: places,
+              onDismiss: onDismiss,
+            ),
           ),
         ),
       );
       return Padding(
         padding: const EdgeInsets.fromLTRB(miniSide, 4, miniSide, 8),
-        child: card,
+        child: places == null
+            ? card
+            // Hidden by the copy that opens.
+            : ValueListenableBuilder(
+                valueListenable: places!.flying,
+                builder: (_, flying, card) => Visibility(
+                  visible: !flying,
+                  maintainState: true,
+                  maintainAnimation: true,
+                  maintainSize: true,
+                  maintainInteractivity: true,
+                  maintainSemantics: true,
+                  child: card!,
+                ),
+                child: card,
+              ),
       );
     },
   );
@@ -79,12 +103,21 @@ class _Playing extends StatelessWidget {
   );
 }
 
-/// The content of the small player.
+/// The content of the small player. [leaving] is the copy that opens.
 class MiniFace extends StatelessWidget {
-  const MiniFace(this.audio, {super.key, required this.folded, this.onDismiss});
+  const MiniFace(
+    this.audio, {
+    super.key,
+    required this.folded,
+    this.places,
+    this.onDismiss,
+    this.leaving,
+  });
   final Playback audio;
   final bool folded;
+  final PlayerPlaces? places;
   final VoidCallback? onDismiss;
+  final Animation<double>? leaving;
 
   @override
   Widget build(BuildContext context) {
@@ -101,46 +134,77 @@ class MiniFace extends StatelessWidget {
           children: [
             Row(
               children: [
-                SongArt(song, file: item.artUri, size: cover, radius: 10),
+                if (leaving != null)
+                  SizedBox.square(dimension: cover)
+                else
+                  CoverSpot(
+                    places,
+                    places?.small,
+                    child: SongArt(
+                      song,
+                      file: item.artUri,
+                      size: cover,
+                      radius: 10,
+                    ),
+                  ),
                 SizedBox(width: small ? 8 : context.fit(12, 10)),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Part(
+                    leaving,
+                    0,
+                    .13,
+                    leaves: true,
+                    by: 8,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Semantics(
+                          hint: 'Open the player',
+                          customSemanticsActions: {
+                            const CustomSemanticsAction(
+                              label: 'Close the player',
+                            ): ?onDismiss,
+                          },
+                          child: Line.title(item.title, size: 16),
+                        ),
+                        Line(item.artist ?? '', size: 14),
+                      ],
+                    ),
+                  ),
+                ),
+                Part(
+                  leaving,
+                  .02,
+                  .18,
+                  leaves: true,
+                  child: Row(
                     children: [
-                      Semantics(
-                        hint: 'Open the player',
-                        customSemanticsActions: {
-                          const CustomSemanticsAction(
-                            label: 'Close the player',
-                          ): ?onDismiss,
-                        },
-                        child: Line.title(item.title, size: 16),
-                      ),
-                      Line(item.artist ?? '', size: 14),
+                      PreviousButton(audio),
+                      PlayButton(audio),
+                      NextButton(audio),
                     ],
                   ),
                 ),
-                Row(
-                  children: [
-                    PreviousButton(audio),
-                    PlayButton(audio),
-                    NextButton(audio),
-                  ],
-                ),
               ],
             ),
-            PlayerError(audio),
-            AnimatedSize(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 180),
-              alignment: Alignment.topCenter,
-              curve: Curves.easeOutCubic,
-              // The time over the finger stands above this row.
-              clipBehavior: Clip.none,
-              child: folded
-                  ? const SizedBox(width: double.infinity)
-                  : _place(look, song, item.duration, small: small),
+            Part(leaving, 0, .09, leaves: true, child: PlayerError(audio)),
+            Part(
+              leaving,
+              0,
+              .09,
+              leaves: true,
+              child: AnimatedSize(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                alignment: Alignment.topCenter,
+                curve: Curves.easeOutCubic,
+                // The time over the finger stands above this row.
+                clipBehavior: Clip.none,
+                child: folded
+                    ? const SizedBox(width: double.infinity)
+                    : _place(look, song, item.duration, small: small),
+              ),
             ),
           ],
         ),

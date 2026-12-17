@@ -15,6 +15,7 @@ import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/player/controls.dart';
+import 'package:gramix/ui/features/player/player_lift.dart';
 import 'package:gramix/ui/features/player/wave_bar.dart';
 
 /// The cover shrinks when the rest needs the room.
@@ -34,9 +35,13 @@ class FullPlayer extends StatelessWidget {
     required this.onDragEnd,
     this.onChat,
     this.onArtist,
+    this.places,
+    this.open,
   });
   final Playback audio;
+  final PlayerPlaces? places;
 
+  final Animation<double>? open;
   final VoidCallback onClose;
   final GestureDragUpdateCallback onDrag;
   final GestureDragEndCallback onDragEnd;
@@ -90,79 +95,104 @@ class FullPlayer extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     _Handle(
+                      open: open,
                       onDrag: onDrag,
                       onDragEnd: onDragEnd,
                       onNext: audio.skipToNext,
                       onPrevious: audio.skipToPrevious,
                       child: Column(
                         children: [
-                          _Header(song, onClose: onClose, onChat: onChat),
-                          const SizedBox(height: 8),
-                          SongArt(
-                            song,
-                            file: item.artUri,
-                            size: art,
-                            radius: 20,
+                          Part(
+                            open,
+                            .38,
+                            .68,
+                            child: _Header(
+                              song,
+                              onClose: onClose,
+                              onChat: onChat,
+                            ),
                           ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14, bottom: 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Line(
-                                  item.title,
-                                  size: context.fit(26, 24),
-                                  weight: heavy,
-                                  color: context.look.text,
-                                ),
-                                if (hasLargeText(context)) ...[
-                                  _Artist(song.artist, onArtist),
-                                  FittedBox(fit: BoxFit.scaleDown),
-                                ] else
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: _Artist(song.artist, onArtist),
-                                      ),
-                                      const SizedBox(width: 14),
-                                    ],
-                                  ),
-                              ],
+                          const SizedBox(height: 8),
+                          CoverSpot(
+                            places,
+                            places?.big,
+                            child: SongArt(
+                              song,
+                              file: item.artUri,
+                              size: art,
+                              radius: 20,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    WaveBar(
-                      audio,
-                      song: song.uniqueId.isEmpty ? song.key : song.uniqueId,
-                      length: item.duration ?? Duration.zero,
-                      middle: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Back 10 seconds',
-                            onPressed: audio.rewind,
-                            icon: const Icon(Icons.replay_10_rounded),
-                          ),
-                          IconButton(
-                            tooltip: 'Forward 10 seconds',
-                            onPressed: audio.fastForward,
-                            icon: const Icon(Icons.forward_10_rounded),
-                          ),
-                        ],
+                    Part(
+                      open,
+                      .38,
+                      .68,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 14, bottom: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Line(
+                                    item.title,
+                                    size: context.fit(26, 24),
+                                    weight: heavy,
+                                    color: context.look.text,
+                                  ),
+                                  if (hasLargeText(context)) ...[
+                                    _Artist(song.artist, onArtist),
+                                    FittedBox(fit: BoxFit.scaleDown),
+                                  ] else
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: _Artist(song.artist, onArtist),
+                                        ),
+                                        const SizedBox(width: 14),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    PlayerError(audio),
-                    Controls(audio),
+                    Part(
+                      open,
+                      .52,
+                      .88,
+                      by: 12,
+                      child: WaveBar(
+                        audio,
+                        song: song.uniqueId.isEmpty ? song.key : song.uniqueId,
+                        length: item.duration ?? Duration.zero,
+                        middle: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Back 10 seconds',
+                              onPressed: audio.rewind,
+                              icon: const Icon(Icons.replay_10_rounded),
+                            ),
+                            IconButton(
+                              tooltip: 'Forward 10 seconds',
+                              onPressed: audio.fastForward,
+                              icon: const Icon(Icons.forward_10_rounded),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Part(open, .52, .88, child: PlayerError(audio)),
+                    Part(open, .52, .88, by: 12, child: Controls(audio)),
                     const SizedBox(height: 12),
-                    _Below(audio),
+                    Part(open, .68, 1, child: _Below(audio)),
                   ],
                 ),
               ),
@@ -177,12 +207,14 @@ class FullPlayer extends StatelessWidget {
 /// The top of the player: drag down to close, sideways to change songs.
 class _Handle extends StatefulWidget {
   const _Handle({
+    required this.open,
     required this.onDrag,
     required this.onDragEnd,
     required this.onNext,
     required this.onPrevious,
     required this.child,
   });
+  final Animation<double>? open;
   final GestureDragUpdateCallback onDrag;
   final GestureDragEndCallback onDragEnd;
   final VoidCallback onNext, onPrevious;
@@ -197,7 +229,7 @@ class _HandleState extends State<_Handle> {
   /// The player closes only from the top of the page.
   ScrollPosition? _page(BuildContext context, double by) {
     final page = Scrollable.of(context).position;
-    final whole = true;
+    final whole = (widget.open?.value ?? 1) == 1;
     final can = by < 0 ? page.maxScrollExtent > 0 : page.pixels > 0;
     return whole && can ? page : null;
   }
