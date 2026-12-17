@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,13 +7,16 @@ import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_sync.dart';
 import 'package:gramix/data/library/song_list.dart';
+import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/top.dart';
+import 'package:gramix/ui/features/library/chat_header.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
@@ -46,6 +50,7 @@ class _SongPageState extends ConsumerState<SongPage> {
   final _query = TextEditingController();
   Timer? _typing;
   bool _searching = false, _sorted = false;
+  late String _title = widget.title;
   late var _pager = _open(
     ref.read(libraryProvider)!,
     savedOrder(ref.read(settingsProvider), widget.within),
@@ -122,6 +127,25 @@ class _SongPageState extends ConsumerState<SongPage> {
     await _pager.search(_query.text);
   }
 
+  void _toggleSearch() {
+    setState(() => _searching = !_searching);
+    if (!_searching && _query.text.isNotEmpty) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    } else if (widget.chat != null && _scroll.hasClients) {
+      // The header shrinks for the field, so keep the rows in place.
+      final at = _scroll.offset, by = ChatHeader.folds(context);
+      if (_searching) {
+        _scroll.jumpTo(max(0, at - by));
+      } else if (at > 0) {
+        _scroll.jumpTo(at + by);
+      }
+    }
+    if (_searching || _query.text.isEmpty) return;
+    _query.clear();
+    _typing?.cancel();
+    unawaited(_pager.search(''));
+  }
+
   Future<void> _play(int index) async {
     FocusScope.of(context).unfocus();
     final query = _pager.query, order = _pager.order;
@@ -167,6 +191,7 @@ class _SongPageState extends ConsumerState<SongPage> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
+                  _bar(),
                   if (_searching)
                     PinnedHeaderSliver(
                       child: Frost(
@@ -188,6 +213,7 @@ class _SongPageState extends ConsumerState<SongPage> {
                     sliver: SliverList.list(
                       children: [
                         if (_pager.hasSongs || _query.text.isNotEmpty) ...[
+                          _buttons(),
                           const SizedBox(height: 6),
                         ],
                         if (note != null) Hint(note),
@@ -222,6 +248,70 @@ class _SongPageState extends ConsumerState<SongPage> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _bar() {
+    final chat = widget.chat;
+    final canSearch = _searching || _pager.hasSongs;
+    final hint = _searching ? 'Close search' : 'Search in this list';
+    final icon = _searching ? Icons.close_rounded : Icons.search_rounded;
+    final menu = [
+      if (canSearch)
+        IconButton(tooltip: hint, onPressed: _toggleSearch, icon: Icon(icon)),
+    ];
+    if (chat == null) {
+      return SliverAppBar(
+        pinned: true,
+        backgroundColor: Colors.transparent,
+        flexibleSpace: const Frost(child: SizedBox.expand()),
+        actions: menu,
+        title: Text(
+          drawable(_title),
+          style: TextStyle(fontWeight: heavy, fontSize: 24),
+        ),
+      );
+    }
+    return ChatHeader(
+      chat,
+      title: _title,
+      detail: [kindName(chat.kind)].join(', '),
+      small: _searching,
+      actions: [
+        if (canSearch)
+          OnPicture(tooltip: hint, onPressed: _toggleSearch, icon: icon),
+      ],
+    );
+  }
+
+  Widget _buttons() {
+    Future<void> play({required bool shuffled}) async {
+      await _searchNow();
+      if (!mounted) return;
+      Future<void> shown() {
+        final (some, _) = _pager.queueFrom(0);
+        final list = SongList(
+          widget.within,
+          query: _pager.query,
+          order: _pager.order,
+        );
+        return playSongs(ref, some, shuffled: shuffled, list: list);
+      }
+
+      if (_pager.songs.isNotEmpty && !shuffled) return shown();
+      final found = await playWithin(
+        ref,
+        widget.within,
+        query: _pager.query,
+        shuffled: shuffled,
+        order: _pager.order,
+      );
+      if (!found && mounted && _pager.songs.isNotEmpty) await shown();
+    }
+
+    return PlayButtons(
+      onPlay: () => play(shuffled: false),
+      onShuffle: () => play(shuffled: true),
     );
   }
 
