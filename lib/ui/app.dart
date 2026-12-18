@@ -7,6 +7,7 @@ import 'package:gramix/playback/playback.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/features/login/login_page.dart';
+import 'package:gramix/ui/features/preview/preview_page.dart';
 
 class Gramix extends ConsumerWidget {
   const Gramix({super.key});
@@ -31,6 +32,7 @@ class Home extends ConsumerStatefulWidget {
 }
 
 class _HomeState extends ConsumerState<Home> {
+  bool preview = false;
   bool _waiting = true;
 
   @override
@@ -60,8 +62,9 @@ class _HomeState extends ConsumerState<Home> {
     if (stage == SessionStage.restoring) return const Opening();
     _show();
     ref.listen(sessionProvider.select((s) => s.stage), (_, now) {
-      if (now != SessionStage.ready) return;
+      if (!preview || now != SessionStage.ready) return;
       unawaited(ref.read(playbackProvider).stop());
+      setState(() => preview = false);
     });
     // Closes sheets that lie on top of this page.
     ref.listen(sessionProvider.select((s) => s.library != null), (was, now) {
@@ -69,6 +72,9 @@ class _HomeState extends ConsumerState<Home> {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
     });
+    if (preview) {
+      return PreviewPage(onClose: () => setState(() => preview = false));
+    }
     // The sign-in pages are always dark.
     return Theme(
       data: gramixTheme(),
@@ -77,6 +83,7 @@ class _HomeState extends ConsumerState<Home> {
         child: LoginPage(
           onPreview: () {
             FocusScope.of(context).unfocus();
+            setState(() => preview = true);
           },
         ),
       ),
