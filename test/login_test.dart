@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/ui/features/shell/shell.dart';
 import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/features/login/challenge.dart';
+import 'package:gramix/ui/features/login/login_art.dart';
 import 'package:gramix/ui/features/login/login_parts.dart';
 import 'package:gramix/ui/app.dart';
 import 'package:gramix/data/library/library.dart';
@@ -549,7 +552,545 @@ void main() {
     );
   });
 
+  testWidgets('the button stays above the keyboard on a short phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(750, 1334);
+    tester.view.devicePixelRatio = 2;
+    tester.view.padding = const FakeViewPadding(top: 40);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 520);
+    addTearDown(tester.view.reset);
+    await open(tester, FakeClient());
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Continue with phone'));
+    expect(
+      tester.getBottomLeft(find.byType(LoginButton)).dy,
+      lessThanOrEqualTo(667 - 260),
+    );
+  });
+
+  testWidgets('the picture stays where it is when a keyboard opens', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    final client = FakeClient();
+    await open(tester, client);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Continue with phone'));
+    Future<List<Rect>> places(String title) async {
+      final found = <Rect>[];
+      for (final keyboard in [0.0, 120.0, 291.0, 380.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        await tester.pump();
+        found
+          ..add(tester.getRect(find.byType(StepArt)))
+          ..add(tester.getRect(find.text(title)));
+      }
+      expect(found.toSet(), hasLength(2), reason: '$title $found');
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      return found.take(2).toList();
+    }
+
+    for (final size in const [Size(402, 874), Size(375, 667)]) {
+      tester.view.physicalSize = size;
+      tester.view.padding = const FakeViewPadding(top: 40, bottom: 34);
+      client.step('authorizationStateWaitPhoneNumber');
+      await tester.pumpAndSettle();
+      final phone = await places('Your phone number');
+      client.authorization = {
+        '@type': 'authorizationStateWaitCode',
+        'code_info': {
+          'type': {'@type': 'authenticationCodeTypeSms', 'length': 5},
+        },
+      };
+      client.changed!();
+      await tester.pumpAndSettle();
+      final code = await places('Check your messages');
+      client.step('authorizationStateWaitPassword');
+      await tester.pumpAndSettle();
+      final password = await places('Two-step verification');
+      expect(code.first, phone.first);
+      expect(password.first, phone.first);
+      expect(code.last.top, phone.last.top);
+      expect(password.last.top, phone.last.top);
+    }
+  });
+
+  testWidgets('the button stays above the keyboard below a warning', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(402, 874)
+      ..devicePixelRatio = 1
+      ..padding = const FakeViewPadding(top: 62)
+      ..viewInsets = const FakeViewPadding(bottom: 291);
+    addTearDown(tester.view.reset);
+    await open(tester, FakeClient()..failure = const Unreachable());
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Continue with phone'));
+    expect(find.text('Use a proxy'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.byType(LoginButton)).dy,
+      lessThanOrEqualTo(874 - 291),
+    );
+  });
+
+  for (final (size, text) in const [
+    (Size(320, 600), 1.0),
+    (Size(360, 700), 1.25),
+    (Size(360, 780), 1.3),
+  ]) {
+    testWidgets('a new password fits $size with a keyboard and text of $text', (
+      tester,
+    ) async {
+      tester.view
+        ..physicalSize = size
+        ..devicePixelRatio = 1
+        ..padding = const FakeViewPadding(top: 24);
+      tester.platformDispatcher.textScaleFactorTestValue = text;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final client = FakeClient()
+        ..authorization = {
+          '@type': 'authorizationStateWaitPassword',
+          'has_recovery_email_address': true,
+        };
+      await open(tester, client);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('Send a recovery code'));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.showKeyboard(find.byType(TextField).last);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField).last.hitTestable(), findsOneWidget);
+    });
+  }
+
+  testWidgets('the longest country code is not cut', (tester) async {
+    for (final scale in [1.0, 2.0]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      await tester.pumpWidget(const SizedBox());
+      await open(tester, FakeClient());
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('Continue with phone'));
+      for (final digits in ['98', '971', '1684']) {
+        await tester.enterText(code, digits);
+        await tester.pumpAndSettle();
+        final text = tester.state<ScrollableState>(
+          find.descendant(of: code, matching: find.byType(Scrollable)),
+        );
+        expect(text.position.maxScrollExtent, 0, reason: '+$digits at $scale');
+      }
+    }
+  });
+
+  testWidgets('countries can be searched on a phone on its side', (
+    tester,
+  ) async {
+    await open(tester, FakeClient());
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Continue with phone'));
+    await tester.enterText(code, '98');
+    await tester.pump();
+    await tap(tester, find.text('Iran'));
+    addTearDown(tester.view.reset);
+    for (final (size, keyboard) in const [
+      (Size(720, 360), 220.0),
+      (Size(360, 480), 350.0),
+    ]) {
+      tester.view
+        ..physicalSize = size
+        ..devicePixelRatio = 1
+        ..padding = const FakeViewPadding(top: 24)
+        ..viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'king');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: '$size');
+      expect(find.text('United Kingdom').hitTestable(), findsOneWidget);
+    }
+  });
+
+  testWidgets('every page fits a small phone with large text', (tester) async {
+    tester.view.physicalSize = const Size(640, 1136);
+    tester.view.devicePixelRatio = 2;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 500);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    final client = FakeClient();
+    await open(tester, client);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tap(tester, find.text('Continue with phone'));
+    expect(tester.takeException(), isNull);
+    client.authorization = {
+      '@type': 'authorizationStateWaitCode',
+      'code_info': {
+        'phone_number': '989123456789',
+        'type': {'@type': 'authenticationCodeTypeTelegramMessage', 'length': 6},
+        'timeout': 90,
+        'next_type': {'@type': 'authenticationCodeTypeSms'},
+      },
+    };
+    client.changed!();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Check Telegram'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    client.step('authorizationStateWaitPassword');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a saved session opens straight from the check', (tester) async {
+    final client = FakeClient()
+      ..authorization = {'@type': 'authorizationStateReady'};
+    await open(tester, client);
+    await tester.pumpAndSettle();
+    expect(find.byType(Shell), findsOneWidget);
+    // The database ends its streams with timers.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+    // The database ends its streams with timers.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   final sent = <Json>[];
 
+  bool answers = true;
+  Widget screen(Json data, {bool busy = false}) => MaterialApp(
+    home: Scaffold(
+      body: Challenge(
+        key: ValueKey(data['@type']),
+        data: data,
+        issue: null,
+        busy: busy,
+        onPhone: () {},
+        onQr: () {},
+        send: (request) async {
+          sent.add(request);
+          return answers;
+        },
+      ),
+    ),
+  );
   setUp(sent.clear);
+  testWidgets('a new QR code replaces the old one, its link is not shown', (
+    tester,
+  ) async {
+    for (final token in ['first', 'second']) {
+      final link = 'tg://login?token=$token';
+      await tester.pumpWidget(
+        screen({
+          '@type': 'authorizationStateWaitOtherDeviceConfirmation',
+          'link': link,
+        }),
+      );
+      await tester.pump();
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byType(QrImageView),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      final actual = paint.painter! as QrPainter;
+      final expected = QrPainter(
+        data: link,
+        version: QrVersions.auto,
+        gapless: actual.gapless,
+      );
+      await tester.runAsync(() async {
+        final pixels = await actual.toImageData(210);
+        final reference = await expected.toImageData(210);
+        expect(pixels!.buffer.asUint8List(), reference!.buffer.asUint8List());
+      });
+      expect(find.text(link), findsNothing);
+    }
+  });
+  testWidgets('a new code can be asked for after the wait, in any digits', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitCode',
+        'code_info': {
+          'type': {'@type': 'authenticationCodeTypeTelegramMessage'},
+          'timeout': 2,
+          'next_type': {'@type': 'authenticationCodeTypeSms'},
+        },
+      }),
+    );
+    expect(find.text('Resend code in 0:02'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.tap(find.text('Resend code'));
+    expect(sent.single['@type'], 'resendAuthenticationCode');
+    await tester.enterText(find.byType(TextField), '۱۲۳۴۵');
+    await tester.tap(find.text('Continue'));
+    expect(sent.last, {'@type': 'checkAuthenticationCode', 'code': '12345'});
+  });
+  testWidgets('a resend that fails leaves the code', (tester) async {
+    answers = false;
+    addTearDown(() => answers = true);
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitCode',
+        'code_info': {
+          'type': {'@type': 'authenticationCodeTypeSms'},
+          'next_type': {'@type': 'authenticationCodeTypeCall'},
+        },
+      }),
+    );
+    await tester.enterText(find.byType(TextField), '123');
+    await tester.tap(find.text('Resend code'));
+    await tester.pump();
+    expect(find.text('123'), findsOneWidget);
+  });
+
+  testWidgets(
+    'a full code is sent by itself, and a wrong one can be replaced',
+    (tester) async {
+      answers = false;
+      addTearDown(() => answers = true);
+      await tester.pumpWidget(
+        screen({
+          '@type': 'authorizationStateWaitCode',
+          'code_info': {
+            'phone_number': '989123456789',
+            'type': {
+              '@type': 'authenticationCodeTypeTelegramMessage',
+              'length': 5,
+            },
+          },
+        }),
+      );
+      expect(find.text('Check Telegram'), findsOneWidget);
+      expect(find.text('+98 912 345 6789'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '۱۲۳۴');
+      await tester.pump();
+      expect(sent, isEmpty);
+      await tester.enterText(find.byType(TextField), 'Login code: 12345.');
+      await tester.pump();
+      expect(sent.single, {
+        '@type': 'checkAuthenticationCode',
+        'code': '12345',
+      });
+      final field = tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!;
+      expect(
+        field.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 5),
+      );
+      await tester.tap(find.text('Try again'));
+      expect(sent.length, 2);
+    },
+  );
+
+  testWidgets('a code pasted after a few digits is taken whole', (
+    tester,
+  ) async {
+    final step = {
+      '@type': 'authorizationStateWaitCode',
+      'code_info': {
+        'type': {'@type': 'authenticationCodeTypeSms', 'length': 5},
+      },
+    };
+    await tester.pumpWidget(screen(step));
+    final field = find.byType(TextField);
+    await tester.enterText(field, '12');
+    await tester.enterText(field, '1254321');
+    expect(sent.single['code'], '54321');
+    await tester.pumpWidget(screen(step, busy: true));
+    await tester.enterText(field, '99999');
+    expect(tester.widget<TextField>(field).controller!.text, '54321');
+    expect(sent.length, 1);
+  });
+
+  testWidgets('a password does not show up in the field for the mail code', (
+    tester,
+  ) async {
+    Json step(String mail) => {
+      '@type': 'authorizationStateWaitPassword',
+      'has_recovery_email_address': true,
+      'recovery_email_address_pattern': mail,
+    };
+    await tester.pumpWidget(screen(step('')));
+    await tester.enterText(find.byType(TextField), 'my secret');
+    await tester.pumpWidget(screen(step('t***@example.org')));
+    expect(find.text('Recovery code'), findsOneWidget);
+    expect(find.text('my secret'), findsNothing);
+  });
+
+  testWidgets('a login email that is out of reach can be reset', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitEmailCode',
+        'code_info': {'email_address_pattern': 't***@example.org'},
+        'email_address_reset_state': {
+          '@type': 'emailAddressResetStateAvailable',
+          'wait_period': 0,
+        },
+      }),
+    );
+    await tester.tap(find.text('I can\'t open this email'));
+    expect(sent.single['@type'], 'resetAuthenticationEmailAddress');
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitEmailCode',
+        'code_info': {'email_address_pattern': 't***@example.org'},
+        'email_address_reset_state': {
+          '@type': 'emailAddressResetStatePending',
+          'reset_in': 7200,
+        },
+      }),
+    );
+    expect(find.textContaining('in 2 hours'), findsOneWidget);
+    await tester.pump(const Duration(hours: 2));
+    expect(find.textContaining('in 2 hours'), findsNothing);
+    expect(find.text('I can\'t open this email'), findsOneWidget);
+  });
+
+  testWidgets('a recovery code that was sent can still be used later', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitPassword',
+        'has_recovery_email_address': true,
+      }),
+    );
+    expect(find.text('Recovery code'), findsNothing);
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitPassword',
+        'has_recovery_email_address': true,
+        'recovery_email_address_pattern': 't***@example.org',
+      }),
+    );
+    expect(find.text('Recovery code'), findsOneWidget);
+    expect(find.textContaining('t***@example.org'), findsOneWidget);
+  });
+
+  testWidgets('the recovery code can be entered when it was sent', (
+    tester,
+  ) async {
+    final answer = Completer<bool>();
+    Widget page([String? mail]) => MaterialApp(
+      home: Scaffold(
+        body: Challenge(
+          data: {
+            '@type': 'authorizationStateWaitPassword',
+            'has_recovery_email_address': true,
+            'recovery_email_address_pattern': ?mail,
+          },
+          issue: null,
+          busy: false,
+          onPhone: () {},
+          onQr: () {},
+          send: (_) => answer.future,
+        ),
+      ),
+    );
+    await tester.pumpWidget(page());
+    await tester.tap(find.text('Send a recovery code'));
+    await tester.pumpWidget(page('t***@example.org'));
+    answer.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Recovery code'), findsOneWidget);
+    expect(find.text('Use password instead'), findsOneWidget);
+  });
+
+  testWidgets('logging in with an email address', (tester) async {
+    await tester.pumpWidget(
+      screen({'@type': 'authorizationStateWaitEmailAddress'}),
+    );
+    await tester.enterText(find.byType(TextField), 'test@example.org');
+    await tester.tap(find.text('Continue'));
+    expect(sent.single, {
+      '@type': 'setAuthenticationEmailAddress',
+      'email_address': 'test@example.org',
+    });
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitEmailCode',
+        'code_info': {'email_address_pattern': 't***@example.org'},
+      }),
+    );
+    expect(find.textContaining('t***@example.org'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    await tester.tap(find.text('Resend code'));
+    expect(sent.last['@type'], 'resendAuthenticationCode');
+    await tester.enterText(find.byType(TextField), '١٢٣٤٥');
+    await tester.tap(find.text('Continue'));
+    expect(sent.last, {
+      '@type': 'checkAuthenticationEmailCode',
+      'code': {'@type': 'emailAddressAuthenticationCode', 'code': '12345'},
+    });
+  });
+
+  testWidgets('a new password has to be typed twice', (tester) async {
+    await tester.pumpWidget(
+      screen({
+        '@type': 'authorizationStateWaitPassword',
+        'has_recovery_email_address': true,
+        'password_hint': 'pet',
+      }),
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).obscureText,
+      isTrue,
+    );
+    await tester.tap(find.text('Send a recovery code'));
+    await tester.pumpAndSettle();
+    expect(sent.single['@type'], 'requestAuthenticationPasswordRecovery');
+    bool focused(int field) => tester
+        .state<EditableTextState>(find.byType(EditableText).at(field))
+        .widget
+        .focusNode
+        .hasFocus;
+    await tester.enterText(find.byType(TextField).first, '12345');
+    for (final field in [1, 2]) {
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pump();
+      expect(focused(field), isTrue);
+    }
+    await tester.tap(find.text('Change password and sign in'));
+    await tester.pump();
+    expect(sent.length, 1);
+    expect(find.textContaining('same new password'), findsOneWidget);
+  });
+
+  testWidgets('nothing of the login page shows before we know the account', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final folders = Completer<({String data, String cache})>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          foldersProvider.overrideWithValue(() => folders.future),
+          playbackProvider.overrideWithValue(
+            Playback(createPlayer: ControlledPlayer.new),
+          ),
+        ],
+        child: const Gramix(),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Continue with phone'), findsNothing);
+    folders.complete((data: '/nowhere', cache: '/nowhere'));
+    await tester.pumpAndSettle();
+    expect(find.text('Continue with phone'), findsOneWidget);
+  });
 }

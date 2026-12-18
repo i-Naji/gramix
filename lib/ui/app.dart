@@ -8,6 +8,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/features/login/login_page.dart';
 import 'package:gramix/ui/features/preview/preview_page.dart';
+import 'package:gramix/ui/features/shell/shell.dart';
 
 class Gramix extends ConsumerWidget {
   const Gramix({super.key});
@@ -75,6 +76,7 @@ class _HomeState extends ConsumerState<Home> {
     if (preview) {
       return PreviewPage(onClose: () => setState(() => preview = false));
     }
+    if (home || stage == SessionStage.ready) return const Shell();
     // The sign-in pages are always dark.
     return Theme(
       data: gramixTheme(),

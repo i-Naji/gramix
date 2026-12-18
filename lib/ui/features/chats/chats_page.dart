@@ -15,6 +15,7 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/library/sorting.dart';
+import 'package:gramix/ui/features/shell/shell.dart';
 
 enum ChatOrder { latest, songs, name }
 
@@ -203,6 +204,7 @@ class ChatRow extends ConsumerWidget {
     return InkWell(
       onTap: () {
         onOpen?.call();
+        Shell.of(context)?.openChat(chat);
       },
       child: Padding(
         padding: EdgeInsets.symmetric(

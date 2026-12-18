@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
+import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/empty.dart';
@@ -12,12 +13,18 @@ import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
+import 'package:gramix/ui/features/shell/shell.dart';
 
 class LibraryPage extends ConsumerWidget {
   const LibraryPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final saved = ref
+        .watch(everyChatProvider)
+        .value
+        ?.where((c) => c.chat.kind == ChatKind.saved)
+        .firstOrNull;
     final playlists = ref.watch(playlistsProvider).value ?? const <Playlist>[];
     final smart = [
       for (final list in Smart.values)
@@ -56,6 +63,19 @@ class LibraryPage extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (saved != null)
+                    _Tile(
+                      'Saved Messages',
+                      Icons.bookmark_rounded,
+                      const Color(0xff5a4fc4),
+                      count: count(saved.songs),
+                      cover: SongArt(
+                        saved.latest,
+                        size: _Tile.art(context),
+                        radius: 10,
+                      ),
+                      onTap: () => Shell.of(context)?.openChat(saved.chat),
+                    ),
                 ]),
                 const SizedBox(height: 26),
                 const Heading('Collections'),
