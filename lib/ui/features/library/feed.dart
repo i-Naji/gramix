@@ -56,6 +56,7 @@ final playlistsProvider = _from((library) => library.playlists());
 
 typedef Section = ({bool liked, bool saved, Smart? smart});
 
+const Section likedSection = (liked: true, saved: false, smart: null);
 Section smartSection(Smart list) => (liked: false, saved: false, smart: list);
 
 /// The song on top of a list, for its picture.
