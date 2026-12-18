@@ -11,6 +11,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/top.dart';
+import 'package:gramix/ui/features/library/artists_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
@@ -76,6 +77,17 @@ class LibraryPage extends ConsumerWidget {
                       ),
                       onTap: () => Shell.of(context)?.openChat(saved.chat),
                     ),
+                  _Tile(
+                    'Artists',
+                    Icons.person_rounded,
+                    const Color(0xff9a4479),
+                    count: switch (ref.watch(artistsProvider).value?.length) {
+                      null => null,
+                      1 => '1 artist',
+                      final n => '${grouped(n)} artists',
+                    },
+                    onTap: () => open(const ArtistsPage()),
+                  ),
                 ]),
                 const SizedBox(height: 26),
                 const Heading('Collections'),
