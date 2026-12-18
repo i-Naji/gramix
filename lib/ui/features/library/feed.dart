@@ -76,6 +76,12 @@ final topSongProvider = FutureProvider.autoDispose.family<Song?, Section>((
   return songs?.firstOrNull;
 });
 
+final folderCountProvider = StreamProvider.autoDispose.family<int, int>(
+  (ref, folder) =>
+      ref.watch(libraryProvider)?.count(within: Within(folder: folder)) ??
+      Stream.value(0),
+);
+
 final chatProvider = Provider.family<Chat?, int>((ref, id) {
   final mine = ref.watch(everyChatProvider).value;
   if (mine == null) return null;
