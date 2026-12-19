@@ -14,6 +14,11 @@ final glassProvider = Provider<bool>(
 );
 
 String speedKey(int chat) => 'speed $chat';
+double? savedSpeed(Map<String, Object?> settings, int chat) =>
+    switch (settings[speedKey(chat)]) {
+      final num speed => speed.toDouble(),
+      _ => null,
+    };
 
 class Settings extends Notifier<Map<String, Object?>> {
   Future<bool> _saving = Future.value(true);

@@ -18,6 +18,7 @@ import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/player/controls.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
 import 'package:gramix/ui/features/player/queue_page.dart';
+import 'package:gramix/ui/features/player/speed_sheet.dart';
 import 'package:gramix/ui/features/player/wave_bar.dart';
 
 /// The cover shrinks when the rest needs the room.
@@ -183,6 +184,7 @@ class FullPlayer extends StatelessWidget {
                               onPressed: audio.rewind,
                               icon: const Icon(Icons.replay_10_rounded),
                             ),
+                            SpeedButton(audio),
                             IconButton(
                               tooltip: 'Forward 10 seconds',
                               onPressed: audio.fastForward,

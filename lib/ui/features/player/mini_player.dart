@@ -11,6 +11,7 @@ import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/player/controls.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
 import 'package:gramix/ui/features/player/seek_bar.dart';
+import 'package:gramix/ui/features/player/speed_sheet.dart';
 
 /// The small player above the tab bar.
 class MiniPlayer extends StatelessWidget {
@@ -239,6 +240,7 @@ class MiniFace extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
+        SpeedButton(audio),
       ],
     ),
   );
