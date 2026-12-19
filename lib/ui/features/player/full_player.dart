@@ -18,6 +18,7 @@ import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/player/controls.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
 import 'package:gramix/ui/features/player/queue_page.dart';
+import 'package:gramix/ui/features/player/sleep_sheet.dart';
 import 'package:gramix/ui/features/player/speed_sheet.dart';
 import 'package:gramix/ui/features/player/wave_bar.dart';
 
@@ -374,6 +375,12 @@ class _Tools extends ConsumerWidget {
         child: Row(
           children: [
             if (until != null) ...[
+              _tool(
+                'Until ${TimeOfDay.fromDateTime(until).format(context)}',
+                Icons.bedtime_rounded,
+                () => askSleep(context, timer),
+                on: true,
+              ),
               const VerticalDivider(indent: 14, endIndent: 14),
             ],
             _tool(

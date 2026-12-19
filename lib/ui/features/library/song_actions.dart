@@ -9,6 +9,7 @@ import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/playback/sleep_timer.dart';
 import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
@@ -16,6 +17,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/player/sleep_sheet.dart';
 
 IconData kindIcon(ChatKind kind) => switch (kind) {
   ChatKind.channel => Icons.campaign_outlined,
@@ -148,8 +150,13 @@ Future<void> showSong(
 }) async {
   final act = await showSheet<VoidCallback>(
     context,
-    builder: (_) =>
-        _SongSheet(song, playlist: playlist, onChat: onChat, playing: playing),
+    builder: (_) => _SongSheet(
+      song,
+      playlist: playlist,
+      onChat: onChat,
+      playing: playing,
+      onSleep: () => unawaited(askSleep(context, ref.read(sleepTimerProvider))),
+    ),
   );
   if (!context.mounted || act == null) return;
   act();
@@ -161,11 +168,13 @@ class _SongSheet extends ConsumerWidget {
     this.playlist,
     this.onChat,
     this.playing = false,
+    required this.onSleep,
   });
   final bool playing;
   final Song song;
   final int? playlist;
   final ValueChanged<Chat>? onChat;
+  final VoidCallback onSleep;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -231,6 +240,13 @@ class _SongSheet extends ConsumerWidget {
                 done('Added to queue');
               },
             ),
+          if (playing) ...[
+            ListTile(
+              leading: const Icon(Icons.bedtime_outlined),
+              title: const Text('Sleep timer'),
+              onTap: () => Navigator.pop(context, onSleep),
+            ),
+          ],
           if (library != null && song.uniqueId.isNotEmpty) ...[
             ListTile(
               leading: const Icon(Icons.add_rounded),
