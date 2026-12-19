@@ -12,11 +12,13 @@ import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/ui/core/theme.dart';
+import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/chat_header.dart';
+import 'package:gramix/ui/features/library/list_menu.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
@@ -146,6 +148,30 @@ class _SongPageState extends ConsumerState<SongPage> {
     unawaited(_pager.search(''));
   }
 
+  Future<void> _sort() async {
+    final within = widget.within;
+    final order = await pickOrder(
+      context,
+      values: [
+        for (final order in SongOrder.values)
+          if (order != SongOrder.mine || within.isMine) order,
+      ],
+      value: _pager.order,
+      label: (order) => orderName(order, within),
+    );
+    if (order != null && mounted) await _sortBy(order);
+  }
+
+  Future<void> _sortBy(SongOrder order) async {
+    _sorted = true;
+    final within = widget.within;
+    unawaited(
+      ref.read(settingsProvider.notifier).set(orderKey(within), order.name),
+    );
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    await _pager.sort(order);
+  }
+
   Future<void> _play(int index) async {
     FocusScope.of(context).unfocus();
     final query = _pager.query, order = _pager.order;
@@ -165,6 +191,38 @@ class _SongPageState extends ConsumerState<SongPage> {
       songs,
       start: start,
       list: SongList(widget.within, query: query, order: order),
+    );
+  }
+
+  Future<void> _menu() {
+    final within = widget.within;
+    final playlist = within.playlist;
+    final some = _pager.hasSongs;
+    return showListMenu(
+      context,
+      title: _title,
+      rows: [
+        if (some)
+          MenuRow(
+            Icons.swap_vert_rounded,
+            'Sort by',
+            detail: orderName(_pager.order, within),
+            onTap: _sort,
+          ),
+        if (some && !within.saved)
+          MenuRow(
+            Icons.download_for_offline_outlined,
+            _pager.query.isEmpty ? 'Download the newest' : 'Download all',
+            detail: _pager.counted && _pager.count > 0
+                ? songCount(_pager.count)
+                : null,
+            onTap: () async {
+              await _searchNow();
+              if (!mounted) return;
+            },
+          ),
+        if (playlist != null) ...[],
+      ],
     );
   }
 
@@ -259,6 +317,12 @@ class _SongPageState extends ConsumerState<SongPage> {
     final menu = [
       if (canSearch)
         IconButton(tooltip: hint, onPressed: _toggleSearch, icon: Icon(icon)),
+      if (_pager.hasSongs || widget.within.playlist != null)
+        IconButton(
+          tooltip: 'More',
+          onPressed: _menu,
+          icon: const Icon(Icons.more_horiz_rounded),
+        ),
     ];
     if (chat == null) {
       return SliverAppBar(
@@ -280,6 +344,11 @@ class _SongPageState extends ConsumerState<SongPage> {
       actions: [
         if (canSearch)
           OnPicture(tooltip: hint, onPressed: _toggleSearch, icon: icon),
+        OnPicture(
+          tooltip: 'More',
+          onPressed: _menu,
+          icon: Icons.more_horiz_rounded,
+        ),
       ],
     );
   }
