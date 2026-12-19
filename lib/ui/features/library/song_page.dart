@@ -19,6 +19,7 @@ import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/chat_header.dart';
 import 'package:gramix/ui/features/library/list_menu.dart';
+import 'package:gramix/ui/features/library/playlist_order_page.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
@@ -223,6 +224,11 @@ class _SongPageState extends ConsumerState<SongPage> {
           ),
         if (playlist != null) ...[
           MenuRow(
+            Icons.reorder_rounded,
+            'Change order',
+            onTap: () => _arrange(playlist),
+          ),
+          MenuRow(
             Icons.edit_outlined,
             'Rename',
             onTap: () => _rename(playlist),
@@ -236,6 +242,17 @@ class _SongPageState extends ConsumerState<SongPage> {
         ],
       ],
     );
+  }
+
+  Future<void> _arrange(int id) async {
+    var moved = false;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            PlaylistOrderPage(id, title: _title, onMove: () => moved = true),
+      ),
+    );
+    if (moved && mounted) await _sortBy(SongOrder.mine);
   }
 
   Future<void> _rename(int id) async {
