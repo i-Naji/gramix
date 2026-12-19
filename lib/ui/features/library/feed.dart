@@ -112,6 +112,13 @@ final smartCountProvider = StreamProvider.family<int, Smart>(
       Stream.value(0),
 );
 
+/// The posts of a file, one for each chat.
+final copiesProvider = FutureProvider.autoDispose
+    .family<List<({Chat chat, Song song})>, String>(
+      (ref, file) async =>
+          await ref.watch(libraryProvider)?.copies(file) ?? const [],
+    );
+
 /// The current song, playing or not.
 final currentSongProvider = StreamProvider<Song?>((ref) {
   final audio = ref.watch(playbackProvider);

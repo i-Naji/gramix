@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
@@ -8,6 +9,12 @@ import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/ui/core/clock.dart';
+import 'package:gramix/ui/core/glass.dart';
+import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/core/look.dart';
+import 'package:gramix/ui/core/notice.dart';
+import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 
 IconData kindIcon(ChatKind kind) => switch (kind) {
@@ -101,3 +108,187 @@ Future<bool> playWithin(
 
 bool isShuffled(WidgetRef ref) =>
     ref.read(playbackProvider).playQueue.value.shuffled;
+
+class LikeButton extends ConsumerWidget {
+  const LikeButton(this.song, {super.key, this.size = 24});
+  final Song song;
+  final double size;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final library = ref.watch(libraryProvider);
+    if (library == null || song.uniqueId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final on = ref.watch(
+      likesProvider.select((l) => l.value?.contains(song.uniqueId) ?? false),
+    );
+    return IconButton(
+      tooltip: on ? 'Remove from liked songs' : 'Like',
+      onPressed: () {
+        unawaited(HapticFeedback.lightImpact());
+        library.like(song, !on);
+      },
+      icon: Icon(
+        on ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+        size: size,
+        color: on ? context.look.accent : null,
+      ),
+    );
+  }
+}
+
+/// The menu of a song. [playlist] is the one it was opened from.
+Future<void> showSong(
+  BuildContext context,
+  WidgetRef ref,
+  Song song, {
+  int? playlist,
+  ValueChanged<Chat>? onChat,
+  bool playing = false,
+}) async {
+  final act = await showSheet<VoidCallback>(
+    context,
+    builder: (_) =>
+        _SongSheet(song, playlist: playlist, onChat: onChat, playing: playing),
+  );
+  if (!context.mounted || act == null) return;
+  act();
+}
+
+class _SongSheet extends ConsumerWidget {
+  const _SongSheet(
+    this.song, {
+    this.playlist,
+    this.onChat,
+    this.playing = false,
+  });
+  final bool playing;
+  final Song song;
+  final int? playlist;
+  final ValueChanged<Chat>? onChat;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    var copies = ref.watch(copiesProvider(song.uniqueId)).value ?? const [];
+    // A song from Telegram is not in the library.
+    if (copies.isEmpty) {
+      final chat = ref.watch(chatProvider(song.chatId));
+      if (chat != null) copies = [(chat: chat, song: song)];
+    }
+    final library = ref.watch(libraryProvider);
+    final session = ref.read(sessionProvider.notifier);
+    final audio = ref.read(playbackProvider);
+    final idle = audio.playQueue.value.current == null;
+    final messenger = ScaffoldMessenger.of(context);
+    void done(String text) {
+      Navigator.pop(context);
+      sayWith(messenger, text);
+    }
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        16 + MediaQuery.paddingOf(context).bottom,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              SongArt(song, size: 96, radius: 14),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Line.title(song.title, size: 20, lines: null),
+                    if (song.artist.isNotEmpty)
+                      Line(song.artist, size: 15, lines: null),
+                    Line(clock(song.duration), size: 14),
+                  ],
+                ),
+              ),
+              LikeButton(song, size: 28),
+            ],
+          ),
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: () {
+              audio.playNext(session.playableFrom(song));
+              idle ? Navigator.pop(context) : done('Playing next');
+            },
+            child: Text(idle ? 'Play' : 'Play next'),
+          ),
+          const SizedBox(height: 4),
+          if (!idle)
+            ListTile(
+              leading: const Icon(Icons.playlist_add_rounded),
+              title: const Text('Add to queue'),
+              onTap: () {
+                audio.addLast(session.playableFrom(song));
+                done('Added to queue');
+              },
+            ),
+          if (library != null && song.uniqueId.isNotEmpty) ...[
+            if (playlist case final from?)
+              ListTile(
+                leading: const Icon(Icons.remove_rounded),
+                title: const Text('Remove from this playlist'),
+                onTap: () {
+                  library.removeFrom(from, song);
+                  done('Removed');
+                },
+              ),
+          ],
+          if (copies.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Heading(
+              copies.length == 1
+                  ? 'Found in 1 chat'
+                  : 'Found in ${copies.length} chats',
+            ),
+            for (final copy in copies.take(5))
+              _Copy(
+                copy.chat,
+                copy.song,
+                onOpen: onChat == null
+                    ? null
+                    : () => Navigator.pop(context, () => onChat!(copy.chat)),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Copy extends ConsumerWidget {
+  const _Copy(this.chat, this.song, {required this.onOpen});
+  final Chat chat;
+  final Song song;
+  final VoidCallback? onOpen;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => InkWell(
+    onTap: onOpen,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        children: [
+          ChatArt(chat, size: 48),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Line.title(chat.title, size: 16),
+                Line(day(song.date)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}

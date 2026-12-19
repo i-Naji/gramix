@@ -159,6 +159,7 @@ class FullPlayer extends StatelessWidget {
                                 ],
                               ),
                             ),
+                            LikeButton(song, size: 30),
                           ],
                         ),
                       ),
@@ -326,6 +327,12 @@ class _Header extends ConsumerWidget {
                     ),
                   ),
                 ),
+        ),
+        IconButton(
+          tooltip: 'More',
+          onPressed: () =>
+              showSong(context, ref, song, onChat: onChat, playing: true),
+          icon: const Icon(Icons.more_horiz_rounded),
         ),
       ],
     );

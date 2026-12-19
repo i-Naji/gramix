@@ -5,8 +5,10 @@ import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
+import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
+import 'package:gramix/ui/features/shell/shell.dart';
 
 class SongRow extends ConsumerWidget {
   const SongRow(
@@ -39,9 +41,17 @@ class SongRow extends ConsumerWidget {
       ),
     );
     final look = context.look;
+    void more() => showSong(
+      context,
+      ref,
+      song,
+      playlist: playlist,
+      onChat: Shell.of(context)?.openChat,
+    );
     final pad = context.fit(7, 6);
     return InkWell(
       onTap: onTap,
+      onLongPress: more,
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, pad, 4, pad),
         child: Row(
@@ -103,7 +113,18 @@ class SongRow extends ConsumerWidget {
                 ),
               ),
             // An IconButton with a tooltip is slow to build in a long list.
-            Semantics(button: true, label: 'More'),
+            Semantics(
+              button: true,
+              label: 'More',
+              child: Press(
+                onTap: more,
+                radius: 24,
+                child: SizedBox.square(
+                  dimension: 48,
+                  child: Icon(Icons.more_horiz_rounded, color: look.muted),
+                ),
+              ),
+            ),
           ],
         ),
       ),
