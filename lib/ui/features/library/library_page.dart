@@ -13,6 +13,7 @@ import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/artists_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
 
@@ -36,6 +37,10 @@ class LibraryPage extends ConsumerWidget {
     void open(Widget page) => Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => page));
+    Future<void> add() async {
+      final name = await askName(context, title: 'New playlist');
+      if (name != null) await ref.read(libraryProvider)?.addPlaylist(name);
+    }
 
     return Scaffold(
       body: TopScroll(
@@ -116,7 +121,27 @@ class LibraryPage extends ConsumerWidget {
             sliver: SliverList.list(
               children: [
                 const SizedBox(height: 14),
-                Row(children: [const Expanded(child: Heading('Playlists'))]),
+                Row(
+                  children: [
+                    const Expanded(child: Heading('Playlists')),
+                    IconButton(
+                      tooltip: 'New playlist',
+                      onPressed: add,
+                      icon: Icon(
+                        Icons.add_rounded,
+                        size: 30,
+                        color: context.look.accent,
+                      ),
+                    ),
+                  ],
+                ),
+                if (playlists.isEmpty)
+                  EmptyRow(
+                    Icons.playlist_add_rounded,
+                    'Make your first playlist',
+                    'Bring your favourite songs together.',
+                    onTap: add,
+                  ),
               ],
             ),
           ),

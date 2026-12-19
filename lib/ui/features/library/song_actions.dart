@@ -232,6 +232,14 @@ class _SongSheet extends ConsumerWidget {
               },
             ),
           if (library != null && song.uniqueId.isNotEmpty) ...[
+            ListTile(
+              leading: const Icon(Icons.add_rounded),
+              title: const Text('Add to playlist'),
+              onTap: () async {
+                final name = await _choose(context, library);
+                if (name != null && context.mounted) done('Added to $name');
+              },
+            ),
             if (playlist case final from?)
               ListTile(
                 leading: const Icon(Icons.remove_rounded),
@@ -262,6 +270,41 @@ class _SongSheet extends ConsumerWidget {
       ),
     );
   }
+
+  /// The name of the playlist the song went to.
+  Future<String?> _choose(BuildContext context, Library library) async {
+    final lists = await library.playlists().first;
+    if (!context.mounted) return null;
+    final id = await showSheet<int>(
+      context,
+      builder: (context) => ListView(
+        shrinkWrap: true,
+        children: [
+          ListTile(
+            leading: Icon(Icons.add_rounded, color: context.look.accent),
+            title: const Text('New playlist'),
+            onTap: () => Navigator.pop(context, -1),
+          ),
+          for (final list in lists)
+            ListTile(
+              leading: const Icon(Icons.queue_music_rounded),
+              title: Line.title(list.name),
+              subtitle: Line(songCount(list.songs)),
+              onTap: () => Navigator.pop(context, list.id),
+            ),
+        ],
+      ),
+    );
+    if (id == null || !context.mounted) return null;
+    if (id >= 0) {
+      await library.addTo(id, song);
+      return lists.firstWhere((l) => l.id == id).name;
+    }
+    final name = await askName(context, title: 'New playlist');
+    if (name == null) return null;
+    await library.addTo(await library.addPlaylist(name), song);
+    return name;
+  }
 }
 
 class _Copy extends ConsumerWidget {
@@ -290,5 +333,57 @@ class _Copy extends ConsumerWidget {
         ],
       ),
     ),
+  );
+}
+
+/// Asks for a name. Null when it was cancelled.
+Future<String?> askName(
+  BuildContext context, {
+  required String title,
+  String initial = '',
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _NameDialog(title, initial),
+);
+
+class _NameDialog extends StatefulWidget {
+  const _NameDialog(this.title, this.initial);
+  final String title, initial;
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _name = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _name.text.trim();
+    if (name.isNotEmpty) Navigator.pop(context, name);
+  }
+
+  @override
+  Widget build(BuildContext context) => GlassDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _name,
+      autofocus: true,
+      maxLength: 60,
+      textCapitalization: TextCapitalization.sentences,
+      decoration: const InputDecoration(labelText: 'Name'),
+      onSubmitted: (_) => _save(),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      TextButton(onPressed: _save, child: const Text('Save')),
+    ],
   );
 }

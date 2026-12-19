@@ -221,9 +221,56 @@ class _SongPageState extends ConsumerState<SongPage> {
               if (!mounted) return;
             },
           ),
-        if (playlist != null) ...[],
+        if (playlist != null) ...[
+          MenuRow(
+            Icons.edit_outlined,
+            'Rename',
+            onTap: () => _rename(playlist),
+          ),
+          MenuRow(
+            Icons.delete_outline_rounded,
+            'Delete playlist',
+            danger: true,
+            onTap: () => _delete(playlist),
+          ),
+        ],
       ],
     );
+  }
+
+  Future<void> _rename(int id) async {
+    final name = await askName(
+      context,
+      title: 'Rename playlist',
+      initial: _title,
+    );
+    if (name == null || !mounted) return;
+    setState(() => _title = name);
+    await ref.read(libraryProvider)?.renamePlaylist(id, name);
+  }
+
+  Future<void> _delete(int id) async {
+    final library = ref.read(libraryProvider);
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => GlassDialog(
+        title: Text('Delete ${drawable(_title)}?'),
+        content: const Text('The songs stay in your chats.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    Navigator.pop(context);
+    await library?.deletePlaylist(id);
   }
 
   @override
