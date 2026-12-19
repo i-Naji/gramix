@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/playback/play_queue.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/playback/sleep_timer.dart';
 import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
@@ -16,6 +17,7 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/player/controls.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
+import 'package:gramix/ui/features/player/queue_page.dart';
 import 'package:gramix/ui/features/player/wave_bar.dart';
 
 /// The cover shrinks when the rest needs the room.
@@ -193,6 +195,7 @@ class FullPlayer extends StatelessWidget {
                     Part(open, .52, .88, child: PlayerError(audio)),
                     Part(open, .52, .88, by: 12, child: Controls(audio)),
                     const SizedBox(height: 12),
+                    Part(open, .68, 1, child: _Tools(audio, song)),
                     Part(open, .68, 1, child: _Below(audio)),
                   ],
                 ),
@@ -337,6 +340,90 @@ class _Header extends ConsumerWidget {
       ],
     );
   }
+}
+
+class _Tools extends ConsumerWidget {
+  const _Tools(this.audio, this.song);
+  final Playback audio;
+  final Song song;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final timer = ref.watch(sleepTimerProvider);
+    return ValueListenableBuilder(
+      valueListenable: timer,
+      builder: (context, until, _) => _row(context, ref, timer, until),
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    WidgetRef ref,
+    SleepTimer timer,
+    DateTime? until,
+  ) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: context.look.field,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: context.look.edge),
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          children: [
+            if (until != null) ...[
+              const VerticalDivider(indent: 14, endIndent: 14),
+            ],
+            _tool(
+              'Queue',
+              Icons.queue_music_rounded,
+              () => Navigator.of(context, rootNavigator: true).push(
+                MaterialPageRoute<void>(
+                  fullscreenDialog: true,
+                  builder: (_) => QueuePage(audio),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tool(
+    String label,
+    IconData icon,
+    VoidCallback onTap, {
+    bool on = false,
+    Widget? mark,
+  }) => Expanded(
+    child: Builder(
+      builder: (context) {
+        final color = on ? context.look.accent : context.look.text;
+        return Press(
+          radius: 18,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+            child: Column(
+              children: [
+                mark ?? Icon(icon, color: color),
+                const SizedBox(height: 2),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(fontSize: 13, color: color),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 class _Below extends StatelessWidget {
