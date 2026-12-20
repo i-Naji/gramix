@@ -298,6 +298,7 @@ class Playback extends BaseAudioHandler {
 
   /// Songs a shuffled list has given us already.
   final _heard = <String>{};
+  Set<String> get heard => {..._heard};
 
   /// Songs an ordered list has given us already.
   final _given = <String>{};
@@ -427,6 +428,46 @@ class Playback extends BaseAudioHandler {
         shuffle: shuffle,
       ).withWaitingOf(_queue.value).withRepeat(_queue.value.repeat),
     );
+  }
+
+  /// Shows a saved queue without loading anything.
+  void restore(
+    List<Playable> items, {
+    required int start,
+    required Duration position,
+    required Repeat repeat,
+    Set<int> added = const {},
+    Uri? cover,
+    Origin? from,
+    SongSource? source,
+    Set<int> byHand = const {},
+    List<int>? order,
+    Set<String> heard = const {},
+    double speed = 1,
+  }) {
+    if (items.isEmpty || mediaItem.value != null) return;
+    final goesOn = from != null && source != null;
+    _follows(goesOn ? source : null, from?.end, from?.list);
+    if (goesOn) {
+      _backwards = from.backwards;
+      _heard.addAll(heard);
+      for (final (i, item) in items.indexed) {
+        _heard.add(item.song.key);
+        if (!byHand.contains(i)) _given.add(item.song.key);
+      }
+    }
+    usualSpeed = speed;
+    _resumeAt = position;
+    _queue.value = PlayQueue.of(
+      items,
+      start: start,
+      added: added,
+      byHand: byHand,
+      order: order,
+    ).withRepeat(repeat);
+    if (goesOn) _here = from.here ?? _here;
+    _show(_queue.value.current!, cover: cover);
+    _publish();
   }
 
   /// What [bringBack] needs after a [stop].

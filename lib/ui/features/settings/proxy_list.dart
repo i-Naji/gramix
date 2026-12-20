@@ -96,7 +96,7 @@ class _ProxyListState extends ConsumerState<ProxyList> {
   Future<void> _connect() async {
     final session = _session;
     final direct = ref.read(sessionProvider).proxy == null;
-    if (direct && !await mayGoDirect(context)) return;
+    if (direct && session.held && !await mayGoDirect(context)) return;
     await session.connect();
   }
 

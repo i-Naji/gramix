@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart';
+import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/proxy.dart';
@@ -567,6 +568,14 @@ void main() {
       client.closing = null;
     });
 
+    test('the proxy can be removed', () async {
+      final (session, _) = await hang();
+      expect(await session.removeProxy(now().proxy!), isTrue);
+      expect((now().proxy, now().busy), (null, false));
+      expect(now().proxies, isEmpty);
+      expect(session.held, isTrue);
+    });
+
     test('another number can be sent', () async {
       final (session, _) = await hang();
       expect(await session.startSignIn(number: '+989000000000'), isTrue);
@@ -685,6 +694,20 @@ void main() {
       return session;
     }
 
+    test('without its proxy, a song does not connect', () async {
+      final session = await ready();
+      await session.removeProxy(now().proxy!);
+      await expectLater(
+        session.playableFrom(song(1)).open(),
+        throwsA(isA<NoConnection>()),
+      );
+      expect((opened, session.held), (1, true));
+      expect(await store.read(key: 'held'), isNotNull);
+      expect(await session.connect(), isTrue);
+      expect((opened, client.proxy, session.held), (2, null, false));
+      expect(await store.read(key: 'held'), isNull);
+    });
+
     test('a song asked for while the proxy goes does not connect', () async {
       final session = await ready();
       client.closing = Completer();
@@ -703,6 +726,13 @@ void main() {
     test('the next launch stays offline too', () async {
       await start(proxy: null, held: '1');
       expect((opened, now().direct), (0, Direct.unknown));
+    });
+
+    test('a new proxy ends it', () async {
+      final session = await start(proxy: null, held: '1');
+      expect(await session.useProxy(ProxySettings.parse(link)), isTrue);
+      expect((opened, session.held), (1, false));
+      expect(client.proxy?['server'], '127.0.0.1');
     });
 
     test('a proxy that did not answer is still there next time', () async {
@@ -985,6 +1015,7 @@ void main() {
       final session = await start();
       await session.connect();
       client.step('authorizationStateReady');
+      await until(() => session.keepsQueue);
       await audio.playAll(Shelf().songs('AB'));
       return session;
     }
@@ -1022,6 +1053,7 @@ void main() {
       if (session.client == null) await session.connect();
       client.step('authorizationStateReady');
       await until(() => now().library?.status.value.stage == IndexStage.done);
+      await until(() => session.keepsQueue);
       await audio.playAll(Shelf().songs('AB'));
       await session.disconnect();
       box.dispose();
@@ -1031,6 +1063,36 @@ void main() {
 
     FakeClient signedIn() =>
         FakeClient()..authorization = {'@type': 'authorizationStateReady'};
+
+    test('the queue goes on with the list it came from', () async {
+      final session = await start();
+      client.has([for (var i = 9; i > 0; i--) song(i)]);
+      await session.connect();
+      client.step('authorizationStateReady');
+      await until(() => now().library?.status.value.stage == IndexStage.done);
+      await until(() => session.keepsQueue);
+      const list = SongList(Within(chat: 1));
+      final sound = Shelf().song('A').open;
+      await audio.playAll(
+        [
+          for (final i in [8, 7]) (song: song(i), open: sound, cover: null),
+        ],
+        source: (after, {required shuffled, required backwards}) async =>
+            throw const Problem('Not now.'),
+        list: list,
+      );
+      await session.disconnect();
+      box.dispose();
+      await until(() => File('${folder.path}/queue.json').existsSync());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      await start(telegram: signedIn(), data: folder);
+      await until(() => audio.playQueue.value.entries.length == 8);
+      expect(
+        [for (final e in audio.playQueue.value.entries) e.item.song.title],
+        [for (var i = 8; i >= 1; i--) 'Song $i'],
+      );
+    });
 
     test('a proxy chosen while it reconnects is the only way out', () async {
       await before();
@@ -1074,6 +1136,20 @@ void main() {
       write.complete();
       expect(await used, isTrue);
       expect(client.proxies, everyElement(isNotNull));
+    });
+
+    test('a proxy that could not be saved is never skipped', () async {
+      final session = await start(proxy: null, held: '1');
+      final kept = _Order(FlutterSecureStoragePlatform.instance);
+      FlutterSecureStoragePlatform.instance = kept;
+      kept.slow['proxy'] = Future.error(Exception('full'))..ignore();
+      expect(await session.useProxy(ProxySettings.parse(link)), isFalse);
+      expect(session.held, isTrue);
+      expect(await store.read(key: 'held'), isNotNull);
+      expect(client.proxies, isEmpty);
+      expect(await session.connect(), isTrue);
+      expect(client.proxies, everyElement(isNotNull));
+      expect(await store.read(key: 'proxy'), ProxySettings.parse(link).link);
     });
 
     test('the last song comes back at the speed of its chat', () async {

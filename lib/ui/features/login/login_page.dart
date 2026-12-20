@@ -50,7 +50,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
   Future<void> _begin({String? number}) async {
     final now = ref.read(sessionProvider);
-    if (now.proxy == null) {
+    if (_session.held && now.proxy == null) {
       if (!await mayGoDirect(context) || !mounted) return;
     }
     setState(() {

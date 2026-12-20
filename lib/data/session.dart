@@ -15,6 +15,8 @@ import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/playback/queue_keeper.dart';
+import 'package:gramix/playback/queue_store.dart';
 import 'package:path_provider/path_provider.dart';
 
 enum SessionStage {
@@ -146,6 +148,7 @@ class SessionController extends Notifier<SessionState> {
     aOptions: AndroidOptions(resetOnError: false),
   );
   TelegramClient? _client;
+  QueueKeeper? _keeper;
   LibrarySync? _library;
 
   /// Grows on every disconnect, so a slow connect can tell it was cancelled.
@@ -176,13 +179,18 @@ class SessionController extends Notifier<SessionState> {
   Library? get songs => _library?.library;
   TelegramClient? get client => _client;
 
+  /// The proxy was removed, so nothing connects until the user says how.
+  bool get held => _held;
   bool _held = false;
+
+  bool get keepsQueue => _keeper?.watching ?? false;
 
   @override
   SessionState build() {
     ref.onDispose(() {
       final old = _client;
       _client = null;
+      unawaited(_keeper?.end());
       unawaited(_library?.close());
       old?.changed = null;
       unawaited(old?.close());
@@ -217,6 +225,7 @@ class SessionController extends Notifier<SessionState> {
     if (!ref.mounted) return unawaited(library?.close());
     if (library != null) {
       _library = library;
+      await _keepQueue();
       if (!ref.mounted) return;
     }
     state = SessionState(
@@ -676,6 +685,7 @@ class SessionController extends Notifier<SessionState> {
       );
       if (ping == null) unawaited(_measure(client));
       _noteStep();
+      unawaited(_keepQueue());
       unawaited(_openLibrary(client));
     } catch (error) {
       if (stale()) return;
@@ -780,6 +790,7 @@ class SessionController extends Notifier<SessionState> {
       issue: moved ? () => null : null,
     );
     _noteStep();
+    unawaited(_keepQueue());
     unawaited(_openLibrary(client));
     if (back) {
       _library?.online();
@@ -793,6 +804,26 @@ class SessionController extends Notifier<SessionState> {
     state = state.copyWith(
       issue: () => 'You were signed out on another device.',
     );
+  }
+
+  Future<QueueStore> _queueStore() async =>
+      QueueStore(File('${(await _folders).data}/queue.json'));
+
+  Future<void> _keepQueue() async {
+    if (_keeper != null ||
+        (_library == null && state.stage != SessionStage.ready)) {
+      return;
+    }
+    final audio = ref.read(playbackProvider)
+      ..speedOf = (song) => ref.mounted
+          ? savedSpeed(ref.read(settingsProvider), song.chatId)
+          : null;
+    final attempt = _attempt;
+    await ref.read(settingsProvider.notifier).loaded;
+    final store = await _queueStore();
+    if (attempt != _attempt || !ref.mounted || _keeper != null) return;
+    final keeper = _keeper = QueueKeeper(audio, store);
+    await keeper.begin(playableFrom, source: sourceOf);
   }
 
   /// The sharp cover, if we are online.
@@ -892,7 +923,9 @@ class SessionController extends Notifier<SessionState> {
 
   /// Removes everything that belongs to the account.
   Future<void> _forgetAccount() async {
+    final keeper = _keeper;
     final library = _library;
+    _keeper = null;
     _library = null;
     if (ref.mounted) {
       state = SessionState(
@@ -905,12 +938,14 @@ class SessionController extends Notifier<SessionState> {
     }
     final audio = library == null ? null : ref.read(playbackProvider);
     audio?.forgetClosed();
+    await keeper?.end();
     await library?.close();
     await audio?.stop();
     await _deleteAccount();
   }
 
   Future<void> _deleteAccount() async {
+    await (await _queueStore()).clear();
     final folder = (await _folders).data;
     _deleteLibrary(folder);
     final covers = Directory('${(await _folders).cache}/covers');

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/data/telegram/telegram_bytes.dart';
+import 'package:gramix/playback/play_queue.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/playback/samples.dart';
@@ -907,6 +908,35 @@ void main() {
         expect((title(), player.playing), ('A', false));
         expect(audio.error.value, why.message);
       });
+    });
+
+    test('no connection keeps the song and its place', () async {
+      var connected = false;
+      final songs = shelf.songs('AB');
+      final a = songs.first;
+      audio.restore(
+        [
+          (
+            song: a.song,
+            open: () async => connected
+                ? await a.open()
+                : throw const NoConnection('Proxy unavailable.'),
+            cover: null,
+          ),
+          songs.last,
+        ],
+        start: 0,
+        position: const Duration(seconds: 40),
+        repeat: Repeat.off,
+      );
+      await audio.play();
+      await settle();
+      expect(audio.error.value, 'Proxy unavailable.');
+      expect((title(), player.playing), ('A', false));
+      connected = true;
+      await audio.play();
+      await settle();
+      expect(player.log.lastWhere((e) => e.startsWith('set')), endsWith('40'));
     });
 
     test('three bad songs in a row stop the music', () async {
