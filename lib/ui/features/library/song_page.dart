@@ -24,6 +24,7 @@ import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/sorting.dart';
 
 /// A long list of songs, such as a chat, an artist or a playlist.
@@ -345,7 +346,7 @@ class _SongPageState extends ConsumerState<SongPage> {
                   if (empty != null)
                     EmptySliver(empty)
                   else if (!_pager.loaded && songs.isEmpty)
-                    const SliverToBoxAdapter(),
+                    const SliverToBoxAdapter(child: EmptyLines()),
                   SliverPrototypeExtentList.builder(
                     prototypeItem: songRowSize,
                     itemCount: songs.length,

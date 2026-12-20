@@ -5,6 +5,7 @@ import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/fit.dart';
+import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
@@ -12,6 +13,7 @@ import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/chat_filter.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/library/sorting.dart';
@@ -80,6 +82,20 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
             words(c.chat.title).contains(want))
           c,
     ];
+    final listed = {for (final c in every ?? const <ChatSongs>[]) c.chat.id};
+    final inside = want.isEmpty || filter.folder == null
+        ? null
+        : ref.watch(inFolderProvider(filter.folder!)).value ?? const <int>{};
+    final waiting = want.isEmpty
+        ? const <Chat>[]
+        : [
+            for (final chat in const <Chat>[])
+              if (!listed.contains(chat.id) &&
+                  (inside?.contains(chat.id) ??
+                      fitsFilter(ref, filter, chat)) &&
+                  words(chat.title).contains(want))
+                chat,
+          ];
     switch (order) {
       case ChatOrder.latest:
         break;
@@ -153,6 +169,27 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
               ],
             ),
           ),
+          if (all == null || every == null || every.isEmpty && want.isEmpty)
+            const FirstSearch(
+              round: true,
+              none: Empty(
+                Icons.chat_bubble_outline_rounded,
+                'No music found',
+                'Chats show up here when Gramix finds songs in them.',
+              ),
+            )
+          else if (chats.isEmpty &&
+              waiting.isEmpty &&
+              (archived == null || want.isNotEmpty))
+            EmptySliver(
+              want.isEmpty
+                  ? const Empty(
+                      Icons.chat_bubble_outline_rounded,
+                      'Nothing here',
+                      'None of these chats has songs yet.',
+                    )
+                  : noMatches(() => _show(_query.clear)),
+            ),
           SliverList.builder(
             itemCount: chats.length,
             itemBuilder: (_, i) => ChatRow(chats[i]),

@@ -1,3 +1,4 @@
+import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
@@ -80,7 +81,9 @@ class _ArtistsPageState extends ConsumerState<ArtistsPage> {
                 ),
               )
             else if (all == null)
-              const SliverToBoxAdapter()
+              const SliverToBoxAdapter(
+                child: EmptyLines(round: true, moving: true),
+              )
             else if (artists.isEmpty)
               EmptySliver(
                 _query.text.trim().isEmpty

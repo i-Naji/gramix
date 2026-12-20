@@ -26,6 +26,11 @@ Provider<AsyncValue<T>> _from<T>(Stream<T> Function(Library library) find) {
 /// Every chat with music, also the archived ones.
 final everyChatProvider = _from((library) => library.chats());
 
+final inFolderProvider = StreamProvider.autoDispose.family<Set<int>, int>(
+  (ref, folder) =>
+      ref.watch(libraryProvider)?.inFolder(folder) ?? Stream.value(const {}),
+);
+
 /// Without the archived ones, unless you want to see them.
 final chatsProvider = Provider<AsyncValue<List<ChatSongs>>>((ref) {
   final every = ref.watch(everyChatProvider);

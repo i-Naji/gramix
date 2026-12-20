@@ -4,6 +4,7 @@ import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/fit.dart';
+import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
@@ -11,6 +12,7 @@ import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/chat_filter.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
 import 'package:gramix/ui/features/settings/proxy_page.dart';
@@ -66,6 +68,22 @@ class _HomePageState extends ConsumerState<HomePage> {
             const SliverPadding(
               padding: EdgeInsets.fromLTRB(16, 6, 16, 0),
               sliver: SliverToBoxAdapter(child: Heading('New in chats')),
+            )
+          else if (chats == null || every == null || every.isEmpty)
+            const FirstSearch(
+              none: Empty(
+                Icons.music_note_outlined,
+                'No music here yet',
+                'Songs that are posted in your chats show up by themselves.',
+              ),
+            )
+          else
+            const EmptySliver(
+              Empty(
+                Icons.music_note_outlined,
+                'Nothing here',
+                'None of these chats has songs yet.',
+              ),
             ),
           SliverList.builder(
             itemCount: fresh.length > 30 ? 30 : fresh.length,
