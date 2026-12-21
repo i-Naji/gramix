@@ -119,6 +119,7 @@ class Downloads {
   }
 
   Future<void> want(List<Song> songs) async {
+    if (_removing case final removing?) await removing;
     await library.wantToSave(songs);
     await _added([for (final song in songs) song.uniqueId]);
   }
@@ -126,6 +127,7 @@ class Downloads {
   bool has(Song song) => _names.containsKey(song.uniqueId);
 
   Future<void> addFiles(List<String> files) async {
+    if (_removing case final removing?) await removing;
     await library.wantSaved(files);
     await _added(files);
   }
@@ -134,6 +136,35 @@ class Downloads {
     _tried.removeAll(files);
     await _ready;
     _go();
+  }
+
+  Future<void> remove(Iterable<String> files) {
+    final done = _remove(files);
+    _removing = Future.wait([
+      ?_removing,
+      done.then((_) {}, onError: (Object _) {}),
+    ]);
+    return done;
+  }
+
+  /// A song that is saved again waits for this.
+  Future<void>? _removing;
+
+  Future<void> _remove(Iterable<String> files) async {
+    await _ready;
+    final names = {for (final file in files) file: ?_names.remove(file)};
+    try {
+      await library.unsave(files);
+    } catch (_) {
+      for (final MapEntry(:key, :value) in names.entries) {
+        _names[key] ??= value;
+      }
+      rethrow;
+    }
+    for (final (:name, :cover, size: _) in names.values) {
+      await _delete(name);
+      if (cover != null) await _delete(cover);
+    }
   }
 
   Future<void> _delete(String name) async {
@@ -296,6 +327,7 @@ class Downloads {
     final before = _storing;
     Future<SavedFile> run() async {
       await before;
+      if (_removing case final removing?) await removing;
       // A song can be saved from two sides. Only the first one counts.
       if (_closed || cover != _names.containsKey(file)) {
         throw const _Stopped();

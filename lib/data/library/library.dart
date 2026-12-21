@@ -165,6 +165,7 @@ class Library {
     });
     await _keepSaved(old);
     await _relist(files);
+    if (old.isNotEmpty) await _dropLost();
     if (history != null) {
       await (db.update(
         db.chats,
@@ -313,6 +314,7 @@ class Library {
       )..where((s) => s.chat.equals(chatId) & s.message.isIn(messageIds))).go();
       await _keepSaved(old);
       await _relist({for (final row in old) row.uniqueId});
+      await _dropLost();
     },
   );
 
@@ -331,6 +333,41 @@ class Library {
       final free = await _freeNumber(row.chat);
       await db.into(db.songs).insert(row.copyWith(message: free));
     }
+  }
+
+  /// Removes downloads that can't be loaded any more.
+  Future<void> _dropLost() async {
+    await (db.delete(db.downloads)..where(
+          (d) =>
+              d.name.isNull() &
+              notExistsQuery(
+                db.select(db.songs)..where((s) => s.uniqueId.equalsExp(d.file)),
+              ),
+        ))
+        .go();
+  }
+
+  /// What a download of a whole list would add.
+  Future<({List<String> files, int size})> notSaved({
+    String query = '',
+    Within within = const Within(),
+  }) async {
+    final find = db.selectOnly(db.songs, distinct: true)
+      ..addColumns([db.songs.uniqueId, db.songs.size])
+      ..where(
+        _matches(db.songs, query, within) &
+            db.songs.uniqueId.equals('').not() &
+            notExistsQuery(
+              db.select(db.downloads)..where(
+                (d) => d.file.equalsExp(db.songs.uniqueId) & d.problem.isNull(),
+              ),
+            ),
+      );
+    final rows = await find.get();
+    return (
+      files: [for (final row in rows) row.read(db.songs.uniqueId)!],
+      size: rows.fold(0, (sum, row) => sum + row.read(db.songs.size)!),
+    );
   }
 
   /// Adds songs to the downloads that may not be stored yet.
@@ -355,6 +392,7 @@ class Library {
         ),
       ),
     );
+    await _dropLost();
   });
 
   /// The song that has waited longest and is not in [except].
@@ -411,6 +449,21 @@ class Library {
         db.downloads,
       )..where((d) => d.file.equals(file))).write(to) >
       0;
+
+  Future<void> unsave(Iterable<String> files) => db.transaction(() async {
+    for (final some in _parts(files.toSet())) {
+      await (db.delete(db.downloads)..where((d) => d.file.isIn(some))).go();
+      await (db.delete(db.songs)..where(
+            (s) =>
+                s.uniqueId.isIn(some) &
+                s.message.isSmallerThanValue(0) &
+                const CustomExpression<bool>('($_unused)'),
+          ))
+          .go();
+    }
+    await _tidy();
+    await _relist({...files});
+  });
 
   Future<Map<String, SavedFile>> savedFiles() async => {
     for (final row in await db.select(db.downloads).get())

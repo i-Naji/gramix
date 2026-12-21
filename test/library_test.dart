@@ -782,6 +782,14 @@ void main() {
       expect(await library.db.select(library.db.songs).get(), hasLength(1));
     });
 
+    test('stays liked when its download goes', () async {
+      final tune = song(0, chat: 5, unique: 'p', title: 'Tune', date: 1);
+      await library.like(tune, true);
+      await library.wantSaved(['p']);
+      await library.unsave(['p']);
+      expect(await liked(), ['Tune']);
+    });
+
     test('leaves your own copy in the lists when it goes', () async {
       final mine = song(1, chat: 1, unique: 'p', title: 'Pine', date: 2);
       await library.like(found, true);
@@ -789,6 +797,24 @@ void main() {
       await library.like(found, false);
       expect([for (final s in await library.page()) s.key], [mine.key]);
     });
+
+    test('can be saved on the phone', () async {
+      library.meet(far);
+      await library.keep(found);
+      await library.wantSaved(['p']);
+      expect((await library.nextToSave({}))?.title, 'Pine');
+      await library.unsave(['p']);
+      expect(await keys(), isEmpty);
+    });
+  });
+
+  test('any number of downloads can be removed at once', () async {
+    final files = [for (var i = 0; i < 40000; i++) 'f$i'];
+    await library.save([song(1, unique: 'f1')]);
+    await library.wantSaved(['f1']);
+    await library.unsave(files);
+    expect(await library.saves().first, isEmpty);
+    expect(await library.page(), hasLength(1));
   });
 
   test('many changes at once reach the screen together', () async {
