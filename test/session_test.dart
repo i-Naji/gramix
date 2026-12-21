@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/native.dart';
@@ -17,6 +18,7 @@ import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/playback/saved_bytes.dart';
 
 import 'fake_client.dart';
 import 'fake_player.dart';
@@ -1244,6 +1246,25 @@ void main() {
       expect(opened, 0);
       expect(now().stage, SessionStage.offline);
       expect(now().issue, contains('proxy'));
+    });
+
+    test('a saved song plays without a connection', () async {
+      await before(proxy: link);
+      File('${folder.path}/songs/u1-1.mp3').writeAsStringSync('music');
+      final kept = Library(LibraryDb(NativeDatabase(base)));
+      await kept.wantSaved([song(1).uniqueId]);
+      await kept.saved('u1-1', name: 'u1-1.mp3');
+      await kept.close();
+      final session = await start(
+        proxy: 'https://nonsense',
+        telegram: signedIn(),
+        data: folder,
+      );
+      await until(() => now().library != null);
+      final bytes = await session.playableFrom(song(1)).open() as SavedBytes;
+      expect(await bytes.completePath(), endsWith('/songs/u1-1.mp3'));
+      expect(utf8.decode(await bytes.read(1, 4, () => true)), 'usi');
+      expect(opened, 0);
     });
 
     test('a failed connect keeps the songs and tries again on play', () async {

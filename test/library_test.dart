@@ -774,6 +774,14 @@ void main() {
       expect(await library.page(), isEmpty);
     });
 
+    test('is not kept twice when only its file is known', () async {
+      final far = song(8, chat: 5, unique: 'p', title: 'Far', date: 9);
+      await library.like(far, true);
+      await library.like(song(-1, chat: 5, unique: 'p', date: 9), true);
+      await library.wantToSave([far]);
+      expect(await library.db.select(library.db.songs).get(), hasLength(1));
+    });
+
     test('leaves your own copy in the lists when it goes', () async {
       final mine = song(1, chat: 1, unique: 'p', title: 'Pine', date: 2);
       await library.like(found, true);

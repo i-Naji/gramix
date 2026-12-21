@@ -80,6 +80,10 @@ class Within {
   };
 }
 
+typedef SavedFile = ({String name, String? cover, int? size});
+
+enum SaveState { waiting, done, failed }
+
 typedef Totals = ({int songs, Duration length});
 
 class Library {
@@ -159,6 +163,7 @@ class Library {
         for (final song in songs) _row(song),
       ]);
     });
+    await _keepSaved(old);
     await _relist(files);
     if (history != null) {
       await (db.update(
@@ -306,9 +311,127 @@ class Library {
       await (db.delete(
         db.songs,
       )..where((s) => s.chat.equals(chatId) & s.message.isIn(messageIds))).go();
+      await _keepSaved(old);
       await _relist({for (final row in old) row.uniqueId});
     },
   );
+
+  /// Keeps a saved song when its last post is gone.
+  Future<void> _keepSaved(List<SongRow> gone) async {
+    final last = {for (final row in gone) row.uniqueId: row};
+    for (final MapEntry(key: file, value: row) in last.entries) {
+      final saved = await (db.select(
+        db.downloads,
+      )..where((d) => d.file.equals(file))).getSingleOrNull();
+      if (saved?.name == null) continue;
+      final other = db.select(db.songs)
+        ..where((s) => s.uniqueId.equals(file))
+        ..limit(1);
+      if (await other.getSingleOrNull() != null) continue;
+      final free = await _freeNumber(row.chat);
+      await db.into(db.songs).insert(row.copyWith(message: free));
+    }
+  }
+
+  /// Adds songs to the downloads that may not be stored yet.
+  Future<void> wantToSave(List<Song> songs) => db.transaction(() async {
+    for (final song in songs) {
+      await keep(song);
+    }
+    await wantSaved([for (final song in songs) song.uniqueId]);
+  });
+
+  Future<void> wantSaved(Iterable<String> files) => db.transaction(() async {
+    await db.batch(
+      (batch) => batch.insertAll(
+        db.downloads,
+        [
+          for (final file in files)
+            if (file.isNotEmpty)
+              DownloadsCompanion.insert(file: file, at: _now),
+        ],
+        onConflict: DoUpdate(
+          (_) => const DownloadsCompanion(problem: Value(null)),
+        ),
+      ),
+    );
+  });
+
+  /// The song that has waited longest and is not in [except].
+  Future<Song?> nextToSave(Set<String> except) async {
+    final find =
+        // CROSS JOIN makes SQLite read the few files first.
+        db.select(db.downloads).join([crossJoin(db.songs)])
+          ..where(
+            db.downloads.file.equalsExp(db.songs.uniqueId) &
+                _newest('songs') &
+                db.downloads.name.isNull() &
+                db.downloads.problem.isNull() &
+                db.downloads.file.isNotIn(except),
+          )
+          ..orderBy([
+            OrderingTerm.asc(db.downloads.at),
+            OrderingTerm.desc(db.songs.date),
+          ])
+          ..limit(1);
+    final row = await find.getSingleOrNull();
+    return row == null ? null : _song(row.readTable(db.songs));
+  }
+
+  Future<bool> wantsSaved(String file) async =>
+      await (db.select(
+        db.downloads,
+      )..where((d) => d.file.equals(file))).getSingleOrNull() !=
+      null;
+
+  Future<bool> savedCover(String file, SavedFile to) async =>
+      await (db.update(db.downloads)
+            ..where((d) => d.file.equals(file) & d.name.equals(to.name)))
+          .write(DownloadsCompanion(cover: Value(to.cover))) >
+      0;
+
+  /// False if it was removed in the meantime.
+  Future<bool> saved(
+    String file, {
+    required String name,
+    String? cover,
+    int? size,
+  }) => _change(
+    file,
+    DownloadsCompanion(
+      name: Value(name),
+      cover: Value(cover),
+      size: Value(size),
+    ),
+  );
+  Future<void> saveFailed(String file, String why) =>
+      _change(file, DownloadsCompanion(problem: Value(why)));
+  Future<bool> _change(String file, DownloadsCompanion to) async =>
+      await (db.update(
+        db.downloads,
+      )..where((d) => d.file.equals(file))).write(to) >
+      0;
+
+  Future<Map<String, SavedFile>> savedFiles() async => {
+    for (final row in await db.select(db.downloads).get())
+      if (row.name case final name?)
+        row.file: (name: name, cover: row.cover, size: row.size),
+  };
+
+  /// Every song to keep, by [Song.uniqueId].
+  Stream<Map<String, SaveState>> saves() => db
+      .select(db.downloads)
+      .watch()
+      .map(
+        (rows) => {
+          for (final row in rows)
+            row.file: row.name != null
+                ? SaveState.done
+                : row.problem != null
+                ? SaveState.failed
+                : SaveState.waiting,
+        },
+      );
 
   /// Songs after [after], or before it when [backwards].
   Future<List<Song>> page({

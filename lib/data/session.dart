@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/far_list.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart' hide Downloads;
@@ -17,6 +18,7 @@ import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/queue_keeper.dart';
 import 'package:gramix/playback/queue_store.dart';
+import 'package:gramix/playback/saved_bytes.dart';
 import 'package:path_provider/path_provider.dart';
 
 enum SessionStage {
@@ -828,6 +830,8 @@ class SessionController extends Notifier<SessionState> {
 
   /// The sharp cover, if we are online.
   Future<Uri?> cover(Song song) async {
+    final saved = await _library?.downloads?.cover(song);
+    if (saved != null) return saved.uri;
     final now = client;
     if (now == null || state.stage != SessionStage.ready) return null;
     if (song.messageId < 0) return null;
@@ -869,8 +873,23 @@ class SessionController extends Notifier<SessionState> {
         ];
       };
 
-  /// A song the player can open.
-  Playable playableFrom(Song song) => _playable(_online, song);
+  /// A song the player can open. Connects only if it isn't saved.
+  Playable playableFrom(Song song) {
+    final remote = _playable(_online, song);
+    return (
+      song: song,
+      open: () async {
+        final file = await _library?.downloads?.song(song);
+        if (file == null) return remote.open();
+        return SavedBytes(file, length: await file.length(), mime: song.mime);
+      },
+      cover: () async {
+        final file = await _library?.downloads?.cover(song);
+        if (file != null || song.messageId < 0) return file?.uri;
+        return remote.cover!();
+      },
+    );
+  }
 
   Playable _playable(FutureOr<TelegramClient> Function() connect, Song song) =>
       playable(
@@ -891,7 +910,10 @@ class SessionController extends Notifier<SessionState> {
         audio.loading.value ||
         audio.playbackState.value.processingState ==
             AudioProcessingState.buffering;
-    return LibrarySync(library, busy: busy);
+    final downloads = offlineSaving
+        ? Downloads(library, '$folder/songs', busy: busy)
+        : null;
+    return LibrarySync(library, busy: busy, downloads: downloads);
   }
 
   Future<void> _openLibrary(TelegramClient client) async {
@@ -948,6 +970,8 @@ class SessionController extends Notifier<SessionState> {
     await (await _queueStore()).clear();
     final folder = (await _folders).data;
     _deleteLibrary(folder);
+    final songs = Directory('$folder/songs');
+    if (songs.existsSync()) await songs.delete(recursive: true);
     final covers = Directory('${(await _folders).cache}/covers');
     if (covers.existsSync()) await covers.delete(recursive: true);
     if (ref.mounted) {

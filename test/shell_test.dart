@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart' hide Downloads, SongRow;
@@ -17,6 +18,7 @@ import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
+import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/library/artists_page.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
@@ -98,6 +100,7 @@ void main() {
   late Library library;
   late FakeClient client;
   late ReadySession session;
+  late Downloads downloads;
 
   Future<void> show(
     WidgetTester tester, {
@@ -126,7 +129,10 @@ void main() {
       );
     }
     // Files need real time.
-    await tester.runAsync(() async {});
+    await tester.runAsync(() async {
+      downloads = Downloads(library, '/nowhere');
+      await downloads.ready;
+    });
     audio = Playback(
       createPlayer: ControlledPlayer.new,
       openServer: () => Completer<RangeServer>().future,
@@ -138,7 +144,7 @@ void main() {
           sessionProvider.overrideWith(
             () => session = ReadySession(
               client,
-              LibrarySync(library, busy: () => false),
+              LibrarySync(library, busy: () => false, downloads: downloads),
             ),
           ),
         ],
@@ -192,6 +198,26 @@ void main() {
     for (final e in audio.playQueue.value.entries) e.item.song.title,
   ];
 
+  testWidgets('an open list moves to the library that replaces it', (
+    tester,
+  ) async {
+    await show(tester);
+    await openChat(tester);
+    final old = library;
+    library = Library(LibraryDb(NativeDatabase.memory()));
+    await library.save(
+      [song(50, title: 'Found again')],
+      chats: const [Chat(1, 'Night Tapes', kind: ChatKind.channel)],
+      whole: true,
+    );
+    final sync = LibrarySync(library, busy: () => false, downloads: downloads);
+    session.change((s) => s.copyWith(library: sync));
+    await tester.pumpAndSettle();
+    expect(find.text('Found again').hitTestable(), findsOneWidget);
+    await leave(tester);
+    await old.close();
+  });
+
   testWidgets('a list that is not read yet shows rows that wait', (
     tester,
   ) async {
@@ -217,6 +243,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('5 songs').hitTestable(), findsWidgets);
     await leave(tester);
+  });
+
+  testWidgets('an open playlist closes when its library is replaced', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      home: const SongPage(title: 'Road', within: Within(playlist: 1)),
+    );
+    final page = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      page.push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              const SongPage(title: 'Night', within: Within(playlist: 1)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(page.canPop(), isTrue);
+    final old = library;
+    library = Library(LibraryDb(NativeDatabase.memory()));
+    final sync = LibrarySync(library, busy: () => false, downloads: downloads);
+    session.change((s) => s.copyWith(library: sync));
+    await tester.pumpAndSettle();
+    expect(page.canPop(), isFalse);
+    await leave(tester);
+    await old.close();
   });
 
   testWidgets('home shows the newest song of each chat', (tester) async {

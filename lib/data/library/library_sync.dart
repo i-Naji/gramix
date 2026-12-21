@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/live_updates.dart';
@@ -8,8 +9,16 @@ import 'package:gramix/data/telegram/telegram.dart';
 
 /// The library of the signed-in account, kept up to date while online.
 class LibrarySync {
-  LibrarySync(this.library, {required this.busy, this.clock = DateTime.now});
+  LibrarySync(
+    this.library, {
+    required this.busy,
+    this.downloads,
+    this.clock = DateTime.now,
+  });
   final Library library;
+
+  /// Null in builds that can't save songs.
+  final Downloads? downloads;
 
   /// True while a song needs the connection.
   final bool Function() busy;
@@ -44,6 +53,7 @@ class LibrarySync {
       onNewChat: look,
       onFolders: () => unawaited(findFolders()),
     )..start();
+    downloads?.start(client);
     look();
   }
 
@@ -66,6 +76,7 @@ class LibrarySync {
 
   /// Call it when the connection comes back.
   void online() {
+    downloads?.retry();
     final last = _looked;
     if (last == null ||
         _status.value.stage == IndexStage.failed ||
@@ -143,12 +154,14 @@ class LibrarySync {
     _client = null;
     _live = null;
     _indexer = null;
+    downloads?.stop();
     await live?.stop();
     await indexer?.stop();
   }
 
   Future<void> close() async {
     await detach();
+    await downloads?.close();
     await library.close();
   }
 }
