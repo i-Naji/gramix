@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/playback/play_queue.dart';
 import 'package:gramix/playback/playback.dart';
@@ -14,6 +15,7 @@ import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/theme.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/player/controls.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
@@ -380,6 +382,25 @@ class _Tools extends ConsumerWidget {
                 Icons.bedtime_rounded,
                 () => askSleep(context, timer),
                 on: true,
+              ),
+              const VerticalDivider(indent: 14, endIndent: 14),
+            ],
+            if (canSave(ref, song)) ...[
+              SaveBuilder(
+                song,
+                builder: (context, state, part) => _tool(
+                  state == SaveState.waiting
+                      ? (part == null
+                            ? 'Cancel'
+                            : 'Cancel ${saveLabel(state, part)}')
+                      : saveLabel(state, part),
+                  saveIcon(state),
+                  () => toggleSave(context, ref, song),
+                  on: state == SaveState.done,
+                  mark: state == SaveState.waiting
+                      ? SaveRing(part, size: 24)
+                      : null,
+                ),
               ),
               const VerticalDivider(indent: 14, endIndent: 14),
             ],

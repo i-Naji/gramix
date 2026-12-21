@@ -17,6 +17,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/player/sleep_sheet.dart';
 
 IconData kindIcon(ChatKind kind) => switch (kind) {
@@ -256,6 +257,7 @@ class _SongSheet extends ConsumerWidget {
                 if (name != null && context.mounted) done('Added to $name');
               },
             ),
+            SaveTile(song),
             if (playlist case final from?)
               ListTile(
                 leading: const Icon(Icons.remove_rounded),

@@ -422,6 +422,14 @@ class Library {
       )..where((d) => d.file.equals(file))).getSingleOrNull() !=
       null;
 
+  /// Whether a song is on the list, and neither saved nor refused yet.
+  Future<bool> waitsToSave(String file) async =>
+      await (db.select(db.downloads)..where(
+            (d) => d.file.equals(file) & d.name.isNull() & d.problem.isNull(),
+          ))
+          .getSingleOrNull() !=
+      null;
+
   Future<bool> savedCover(String file, SavedFile to) async =>
       await (db.update(db.downloads)
             ..where((d) => d.file.equals(file) & d.name.equals(to.name)))

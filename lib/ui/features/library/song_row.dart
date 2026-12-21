@@ -7,6 +7,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
 
@@ -70,6 +71,7 @@ class SongRow extends ConsumerWidget {
                   ),
                   Row(
                     children: [
+                      SaveMark(song),
                       if (artistToo && song.artist.isNotEmpty) ...[
                         Flexible(child: Line(song.artist, size: 14)),
                         const SizedBox(width: 10),

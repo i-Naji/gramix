@@ -1,6 +1,7 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/session.dart';
@@ -62,6 +63,8 @@ final playlistsProvider = _from((library) => library.playlists());
 typedef Section = ({bool liked, bool saved, Smart? smart});
 
 const Section likedSection = (liked: true, saved: false, smart: null);
+const Section savedSection = (liked: false, saved: true, smart: null);
+const Section everySection = (liked: false, saved: false, smart: null);
 Section smartSection(Smart list) => (liked: false, saved: false, smart: list);
 
 /// The song on top of a list, for its picture.
@@ -70,6 +73,7 @@ final topSongProvider = FutureProvider.autoDispose.family<Song?, Section>((
   section,
 ) async {
   final (:liked, :saved, :smart) = section;
+  if (saved) ref.watch(savesProvider);
   if (smart != null) {
     ref.watch(smartCountProvider(smart));
   } else if (!saved) {
@@ -103,6 +107,15 @@ final _strangerProvider = FutureProvider.autoDispose.family<Chat?, int>(
 
 final likesProvider = StreamProvider<Set<String>>(
   (ref) => ref.watch(libraryProvider)?.likes() ?? Stream.value(const {}),
+);
+
+/// Null when this build can't save songs.
+final downloadsProvider = Provider<Downloads?>(
+  (ref) => ref.watch(sessionProvider.select((s) => s.library?.downloads)),
+);
+
+final savesProvider = StreamProvider<Map<String, SaveState>>(
+  (ref) => ref.watch(libraryProvider)?.saves() ?? Stream.value(const {}),
 );
 
 final songCountProvider = StreamProvider.family<int, bool>(

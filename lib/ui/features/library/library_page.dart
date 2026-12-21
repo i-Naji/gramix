@@ -13,6 +13,7 @@ import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/artists_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
@@ -65,10 +66,20 @@ class LibraryPage extends ConsumerWidget {
                           Icons.favorite_border_rounded,
                           'No liked songs yet',
                           'Tap the heart on a song to keep it here.',
+                          action: browseSongs,
                         ),
                       ),
                     ),
                   ),
+                  if (ref.watch(downloadsProvider) != null)
+                    _Tile(
+                      'Downloads',
+                      Icons.download_for_offline_rounded,
+                      const Color(0xff0a7a80),
+                      count: _saves(ref.watch(savesProvider).value?.values),
+                      cover: _top(ref, savedSection),
+                      onTap: () => open(downloadsPage),
+                    ),
                   if (saved != null)
                     _Tile(
                       'Saved Messages',
@@ -101,6 +112,13 @@ class LibraryPage extends ConsumerWidget {
           ),
           SliverToBoxAdapter(
             child: _Cards([
+              _Card(
+                'All songs',
+                count(ref.watch(songCountProvider(false)).value),
+                Icons.music_note_rounded,
+                everySection,
+                onTap: () => open(allSongsPage),
+              ),
               for (final (list, songs) in smart)
                 _Card(
                   _name(list),
@@ -173,6 +191,7 @@ class LibraryPage extends ConsumerWidget {
                                           Icons.queue_music_rounded,
                                           'This playlist is empty',
                                           'Add songs from the menu beside each song.',
+                                          action: browseSongs,
                                         ),
                                       ),
                                     ),
@@ -352,6 +371,14 @@ class _Card extends ConsumerWidget {
       ),
     );
   }
+}
+
+String? _saves(Iterable<SaveState>? states) {
+  if (states == null) return null;
+  final done = states.where((s) => s == SaveState.done).length;
+  return done == states.length
+      ? songCount(done)
+      : '$done of ${songCount(states.length)}';
 }
 
 String _name(Smart list) => switch (list) {

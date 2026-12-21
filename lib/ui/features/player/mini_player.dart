@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/ui/core/fit.dart';
@@ -8,6 +11,7 @@ import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
+import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/player/controls.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
 import 'package:gramix/ui/features/player/seek_bar.dart';
@@ -168,7 +172,14 @@ class MiniFace extends StatelessWidget {
                           },
                           child: Line.title(item.title, size: 16),
                         ),
-                        Line(item.artist ?? '', size: 14),
+                        _Status(
+                          audio,
+                          song,
+                          item.artist ?? '',
+                          key: ValueKey(song.key),
+                          places: places,
+                          copy: leaving != null,
+                        ),
                       ],
                     ),
                   ),
@@ -240,8 +251,99 @@ class MiniFace extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
+        SaveButton(song),
         SpeedButton(audio),
       ],
     ),
   );
+}
+
+/// The artist, or what we wait for.
+class _Status extends StatefulWidget {
+  const _Status(
+    this.audio,
+    this.song,
+    this.artist, {
+    super.key,
+    this.places,
+    this.copy = false,
+  });
+  final PlayerPlaces? places;
+
+  final bool copy;
+  final Playback audio;
+  final Song song;
+  final String artist;
+  @override
+  State<_Status> createState() => _StatusState();
+}
+
+class _StatusState extends State<_Status> {
+  Timer? _timer;
+  late final _slow = widget.places?.slow ?? ValueNotifier(false);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.copy) return;
+    widget.audio.loading.addListener(_watch);
+    _count();
+    if (_slow.value) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _slow.value = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.audio.loading.removeListener(_watch);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _watch() {
+    _slow.value = false;
+    _count();
+  }
+
+  void _count() {
+    _timer?.cancel();
+    if (!widget.audio.loading.value) return;
+    _timer = Timer(const Duration(seconds: 8), () => _slow.value = true);
+  }
+
+  static String _mb(double bytes) => (bytes / 1048576).toStringAsFixed(1);
+
+  @override
+  Widget build(BuildContext context) => SaveBuilder(
+    widget.song,
+    builder: (context, state, part) => ListenableBuilder(
+      listenable: Listenable.merge([
+        widget.audio.loading,
+        widget.audio.loaded,
+        widget.audio.cancelled,
+        _slow,
+      ]),
+      builder: (context, _) {
+        final audio = widget.audio, size = widget.song.size;
+        if (audio.loading.value) {
+          final loaded = audio.loaded.value;
+          return _wait(
+            [
+              _slow.value ? 'Slow connection' : 'Loading',
+              if (loaded > 0 && loaded < 1) '${(loaded * 100).floor()}%',
+            ].join(' '),
+          );
+        }
+        if (audio.cancelled.value) return const Line('Stopped, press play');
+        if (state == SaveState.waiting && part != null) {
+          return _wait('Saving ${_mb(part * size)} of ${_mb(size + .0)} MB');
+        }
+        return Line(widget.artist);
+      },
+    ),
+  );
+
+  Widget _wait(String text) => Line(text, color: context.look.accent);
 }

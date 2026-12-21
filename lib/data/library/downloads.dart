@@ -53,6 +53,8 @@ class Downloads {
   /// Telegram's cache is cut down to this at every start.
   static const _cache = 1024 * 1024 * 1024;
 
+  /// The song that is being saved, and how much of it is there.
+  ValueListenable<({String file, double part})?> get now => _now;
   final _now = ValueNotifier<({String file, double part})?>(null);
 
   Future<void> get ready => _ready;
@@ -118,6 +120,13 @@ class Downloads {
     }
   }
 
+  Future<void> add(List<Song> songs) async {
+    await want(songs);
+    for (final song in songs) {
+      await _saveLoaded(song);
+    }
+  }
+
   Future<void> want(List<Song> songs) async {
     if (_removing case final removing?) await removing;
     await library.wantToSave(songs);
@@ -125,6 +134,31 @@ class Downloads {
   }
 
   bool has(Song song) => _names.containsKey(song.uniqueId);
+
+  /// Whether it is on the list, but not saved yet.
+  Future<bool> waits(Song song) => library.waitsToSave(song.uniqueId);
+
+  /// Saves a song that Telegram has already loaded.
+  Future<void> _saveLoaded(Song song) async {
+    final client = _client, file = song.uniqueId;
+    if (client == null) return;
+    try {
+      final fresh = await client.refresh(song).timeout(patience);
+      if (fresh == null || fresh.uniqueId != file || fresh.canSave == null) {
+        return;
+      }
+      _permit(fresh);
+      final local = await client
+          .call({'@type': 'getFile', 'file_id': fresh.fileId})
+          .timeout(patience);
+      final path = _whole(local);
+      if (path == null || _client != client) return;
+      final name = await _keep(fresh, path);
+      unawaited(_keepCover(client, fresh, name));
+    } on _Refused catch (error) {
+      if (!_closed) await library.saveFailed(file, error.message);
+    } catch (_) {}
+  }
 
   Future<void> addFiles(List<String> files) async {
     if (_removing case final removing?) await removing;

@@ -25,6 +25,7 @@ import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
+import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/sorting.dart';
 
 /// A long list of songs, such as a chat, an artist or a playlist.
@@ -211,7 +212,7 @@ class _SongPageState extends ConsumerState<SongPage> {
             detail: orderName(_pager.order, within),
             onTap: _sort,
           ),
-        if (some && !within.saved)
+        if (some && !within.saved && ref.read(downloadsProvider) != null)
           MenuRow(
             Icons.download_for_offline_outlined,
             _pager.query.isEmpty ? 'Download the newest' : 'Download all',
@@ -221,6 +222,13 @@ class _SongPageState extends ConsumerState<SongPage> {
             onTap: () async {
               await _searchNow();
               if (!mounted) return;
+              await saveAll(
+                context,
+                ref,
+                within,
+                query: _pager.query,
+                shown: _pager.query.isEmpty ? const [] : _pager.songs,
+              );
             },
           ),
         if (playlist != null) ...[
@@ -241,6 +249,13 @@ class _SongPageState extends ConsumerState<SongPage> {
             onTap: () => _delete(playlist),
           ),
         ],
+        if (within.saved && some)
+          MenuRow(
+            Icons.delete_outline_rounded,
+            'Remove all downloads',
+            danger: true,
+            onTap: () => removeSaves(context, ref),
+          ),
       ],
     );
   }
