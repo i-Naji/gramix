@@ -12,5 +12,38 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    FlutterMethodChannel(
+      name: "sh.naji.gramix/phone",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    ).setMethodCallHandler { call, result in
+      switch call.method {
+      case "noBackup":
+        guard let path = call.arguments as? String else { return result(false) }
+        var folder = URL(fileURLWithPath: path, isDirectory: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        result((try? folder.setResourceValues(values)) != nil)
+      case "musicFolder":
+        result(
+          FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path)
+      case "musicChanged":
+        // Leave the song out of iCloud, as Telegram still has it.
+        guard let path = call.arguments as? String else { return result(false) }
+        var file = URL(fileURLWithPath: path)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        result((try? file.setResourceValues(values)) != nil)
+      case "openFolder":
+        // Opens the Files app.
+        var files = URLComponents()
+        files.scheme = "shareddocuments"
+        files.host = ""
+        files.path = call.arguments as? String ?? ""
+        guard let url = files.url else { return result(false) }
+        UIApplication.shared.open(url) { result($0) }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
   }
 }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
@@ -300,6 +301,11 @@ class SaveTile extends ConsumerWidget {
     );
   }
 }
+
+/// The name of the downloads folder on this system.
+String get musicPlace => defaultTargetPlatform == TargetPlatform.iOS
+    ? 'Gramix in the Files app'
+    : 'Music/Gramix';
 
 Future<void> removeSaves(BuildContext context, WidgetRef ref) async {
   final downloads = ref.read(downloadsProvider);

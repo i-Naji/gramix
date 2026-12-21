@@ -15,6 +15,7 @@ import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/platform/phone.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/queue_keeper.dart';
 import 'package:gramix/playback/queue_store.dart';
@@ -911,8 +912,15 @@ class SessionController extends Notifier<SessionState> {
         audio.playbackState.value.processingState ==
             AudioProcessingState.buffering;
     final downloads = offlineSaving
-        ? Downloads(library, '$folder/songs', busy: busy)
+        ? Downloads(
+            library,
+            '$folder/songs',
+            shared: musicFolder,
+            changed: musicChanged,
+            busy: busy,
+          )
         : null;
+    unawaited(downloads?.ready.then((_) => keepOutOfBackup(downloads.folder)));
     return LibrarySync(library, busy: busy, downloads: downloads);
   }
 

@@ -416,6 +416,14 @@ class Library {
     return row == null ? null : _song(row.readTable(db.songs));
   }
 
+  Future<Song?> songOf(String file) async {
+    final find = db.select(db.songs)
+      ..where((s) => s.uniqueId.equals(file) & _newest('songs'))
+      ..limit(1);
+    final row = await find.getSingleOrNull();
+    return row == null ? null : _song(row);
+  }
+
   Future<bool> wantsSaved(String file) async =>
       await (db.select(
         db.downloads,
