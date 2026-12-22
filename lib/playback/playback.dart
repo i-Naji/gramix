@@ -63,6 +63,8 @@ class _Part {
   /// Another song was chosen, but this one plays until that is loaded.
   bool left = false;
 
+  bool searched = false;
+
   RemoteBytes? get remote => switch (bytes) {
     final RemoteBytes b when uri != null => b,
     _ => null,
@@ -218,6 +220,10 @@ class Playback extends BaseAudioHandler {
   bool _wantPlay = false;
 
   bool _shown = false;
+
+  Future<Uri?> Function(Song song, String path)? sharpCover;
+
+  String? _sharp;
 
   Duration? _jump;
 
@@ -1194,10 +1200,12 @@ class Playback extends BaseAudioHandler {
     final loaded = part?.remote?.loaded;
     if (loaded == null) {
       _loaded.value = part == null ? 0 : 1;
+      if (part != null) unawaited(_sharpen(part));
       return;
     }
     void changed() {
       _loaded.value = loaded.value;
+      if (loaded.value >= 1) unawaited(_sharpen(part!));
       _prefetch();
     }
 
@@ -1229,7 +1237,48 @@ class Playback extends BaseAudioHandler {
     );
     final speed = speedOf?.call(song) ?? usualSpeed;
     if (speed != _speed.value) _changeSpeed(speed).ignore();
+    _scrub = _sharp = null;
     _positions.add(_position);
+    if (cover == null && find != null) unawaited(_addCover(entry.id, find));
+  }
+
+  Future<void> _addCover(int id, Future<Uri?> Function() cover) async {
+    final shown = mediaItem.value;
+    Uri? file;
+    try {
+      file = await cover();
+    } catch (_) {
+      return;
+    }
+    final item = mediaItem.value;
+    if (file == null || item == null || item.id != shown?.id) return;
+    if (_queue.value.current?.id != id) return;
+    if (_sharp == item.id) return;
+    mediaItem.add(item.copyWith(artUri: file));
+  }
+
+  /// Uses the cover inside the file, as Telegram's are small.
+  Future<void> _sharpen(_Part part) async {
+    final find = sharpCover, bytes = part.bytes;
+    final song = _queue.value.current?.item.song;
+    if (find == null || part.searched || bytes is! RemoteBytes) return;
+    if (song == null || _queue.value.current?.id != part.id) return;
+    part.searched = true;
+    Uri? file;
+    try {
+      final path = await bytes.completePath();
+      if (path == null) {
+        part.searched = false;
+        return;
+      }
+      file = await find(song, path);
+    } catch (_) {
+      return;
+    }
+    final item = mediaItem.value;
+    if (file == null || _part != part || item?.id != song.key) return;
+    _sharp = song.key;
+    mediaItem.add(item!.copyWith(artUri: file));
   }
 
   void _setDuration(Duration? duration) {

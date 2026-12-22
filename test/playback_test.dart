@@ -827,6 +827,33 @@ void main() {
     expect((title(), audio.error.value), ('B', null));
   });
 
+  test('a late cover never lands on another song', () async {
+    final slow = Completer<Uri?>();
+    audio.sharpCover = (song, path) =>
+        song.title == 'A' ? slow.future : Future.value();
+    await start('A');
+    shelf.stuck.add('B');
+    unawaited(audio.playAll(shelf.songs('B')));
+    await settle();
+    slow.complete(Uri.file('/sharp/A'));
+    await settle();
+    expect(title(), 'B');
+    expect(audio.mediaItem.value?.artUri, isNull);
+  });
+
+  test('the cover inside the file wins over the small one', () async {
+    final asked = <String>[];
+    audio.sharpCover = (song, path) async {
+      asked.add(path);
+      return Uri.file('/sharp/${song.title}');
+    };
+    await start('A');
+    expect(asked, ['/music/A']);
+    shelf.covers['A']!.complete(Uri.file('/small/A'));
+    await settle();
+    expect(audio.mediaItem.value?.artUri, Uri.file('/sharp/A'));
+  });
+
   test('scrubbing shows the place without moving the player', () async {
     await start('A');
     audio.scrub(const Duration(seconds: 40));

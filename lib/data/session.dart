@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:gramix/data/library/downloads.dart';
+import 'package:gramix/data/library/embedded_cover.dart';
 import 'package:gramix/data/library/far_list.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart' hide Downloads;
@@ -818,6 +822,7 @@ class SessionController extends Notifier<SessionState> {
       return;
     }
     final audio = ref.read(playbackProvider)
+      ..sharpCover = _coverInside
       ..speedOf = (song) => ref.mounted
           ? savedSpeed(ref.read(settingsProvider), song.chatId)
           : null;
@@ -827,6 +832,63 @@ class SessionController extends Notifier<SessionState> {
     if (attempt != _attempt || !ref.mounted || _keeper != null) return;
     final keeper = _keeper = QueueKeeper(audio, store);
     await keeper.begin(playableFrom, source: sourceOf);
+  }
+
+  /// Grows when an account leaves.
+  int _account = 0;
+
+  /// Takes the cover out of a song file and caches it.
+  Future<Uri?> _coverInside(Song song, String path) async {
+    final name = song.uniqueId, account = _account;
+    if (!RegExp(r'^[\w-]+$').hasMatch(name)) return null;
+    final folder = '${(await _folders).cache}/covers';
+    final file = File('$folder/$name');
+    if (file.existsSync()) return file.uri;
+    final picture = await _search(path);
+    if (picture == null || !await _isBig(picture)) return null;
+    if (account != _account) return null;
+    await _makeRoom(folder);
+    final part = File('$folder/$name.part');
+    await part.writeAsBytes(picture);
+    await part.rename(file.path);
+    if (account != _account) {
+      await file.delete();
+      return null;
+    }
+    return file.uri;
+  }
+
+  // Static, or the isolate would get a copy of this object.
+  static Future<Uint8List?> _search(String path) =>
+      Isolate.run(() => coverInside(path));
+
+  /// Whether a picture is too large to decode safely.
+  Future<bool> _isBig(Uint8List picture) async {
+    ui.ImmutableBuffer? data;
+    ui.ImageDescriptor? image;
+    try {
+      data = await ui.ImmutableBuffer.fromUint8List(picture);
+      image = await ui.ImageDescriptor.encoded(data);
+      return image.width > 320 && image.width <= 4000 && image.height <= 4000;
+    } catch (_) {
+      return false;
+    } finally {
+      image?.dispose();
+      data?.dispose();
+    }
+  }
+
+  /// Keeps the newest covers.
+  Future<void> _makeRoom(String path) async {
+    final folder = await Directory(path).create(recursive: true);
+    final files = await folder.list().toList();
+    if (files.length < 200) return;
+    final dated = [
+      for (final file in files) (file, (await file.stat()).modified),
+    ]..sort((a, b) => a.$2.compareTo(b.$2));
+    for (final (file, _) in dated.take(100)) {
+      await file.delete();
+    }
   }
 
   /// The sharp cover, if we are online.
@@ -957,6 +1019,7 @@ class SessionController extends Notifier<SessionState> {
     final library = _library;
     _keeper = null;
     _library = null;
+    _account++;
     if (ref.mounted) {
       state = SessionState(
         stage: _client == null ? SessionStage.signedOut : state.stage,
