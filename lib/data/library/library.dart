@@ -460,6 +460,14 @@ class Library {
   );
   Future<void> saveFailed(String file, String why) =>
       _change(file, DownloadsCompanion(problem: Value(why)));
+  Future<void> saveAgain(String file) => _change(
+    file,
+    const DownloadsCompanion(
+      name: Value(null),
+      cover: Value(null),
+      size: Value(null),
+    ),
+  );
   Future<bool> _change(String file, DownloadsCompanion to) async =>
       await (db.update(
         db.downloads,
@@ -501,6 +509,10 @@ class Library {
                 : SaveState.waiting,
         },
       );
+
+  Future<String?> saveProblem(String file) async => (await (db.select(
+    db.downloads,
+  )..where((d) => d.file.equals(file))).getSingleOrNull())?.problem;
 
   /// Songs after [after], or before it when [backwards].
   Future<List<Song>> page({

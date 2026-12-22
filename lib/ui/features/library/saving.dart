@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/song.dart';
+import 'package:gramix/platform/phone.dart';
 import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/glass.dart';
+import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/features/library/feed.dart';
@@ -149,10 +151,11 @@ Future<void> toggleSave(BuildContext context, WidgetRef ref, Song song) async {
         icon: Icons.schedule_rounded,
       );
     case SaveState.failed:
+      final why = await ref.read(libraryProvider)?.saveProblem(song.uniqueId);
       if (context.mounted) {
         say(
           context,
-          'This song can\'t be saved.',
+          why ?? 'This song can\'t be saved.',
           wrong: true,
           action: (label: 'Try again', onTap: () => downloads.add([song])),
         );
@@ -306,6 +309,59 @@ class SaveTile extends ConsumerWidget {
 String get musicPlace => defaultTargetPlatform == TargetPlatform.iOS
     ? 'Gramix in the Files app'
     : 'Music/Gramix';
+
+/// The state of the downloads, on top of their list.
+class SaveStatus extends ConsumerWidget {
+  const SaveStatus({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloads = ref.watch(downloadsProvider);
+    final states = ref.watch(savesProvider).value?.values ?? const [];
+    if (downloads == null || states.isEmpty) return const SizedBox.shrink();
+    int count(SaveState state) => states.where((s) => s == state).length;
+    final waiting = count(SaveState.waiting), failed = count(SaveState.failed);
+    return ListenableBuilder(
+      listenable: Listenable.merge([downloads.now, downloads.problem]),
+      builder: (context, _) {
+        final hint = Hint(
+          [
+            '${room(0)} on this phone.',
+            if (downloads.problem.value case final problem?)
+              problem
+            else if (waiting > 0)
+              downloads.now.value == null
+                  ? '${songCount(waiting)} waiting for a connection.'
+                  : '${songCount(waiting)} to go.',
+            if (failed > 0) '${songCount(failed)} could not be saved.',
+          ].join(' '),
+        );
+        final place = downloads.place;
+        if (place == null) return hint;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            hint,
+            RowGroup(
+              children: [
+                GroupRow(
+                  icon: Icons.folder_outlined,
+                  title: musicPlace,
+                  onTap: () async {
+                    if (await openMusicFolder(place)) return;
+                    if (!context.mounted) return;
+                    say(context, 'Look for $musicPlace on your phone.');
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+        );
+      },
+    );
+  }
+}
 
 Future<void> removeSaves(BuildContext context, WidgetRef ref) async {
   final downloads = ref.read(downloadsProvider);

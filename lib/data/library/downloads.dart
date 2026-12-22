@@ -78,6 +78,9 @@ class Downloads {
   ValueListenable<({String file, double part})?> get now => _now;
   final _now = ValueNotifier<({String file, double part})?>(null);
 
+  ValueListenable<String?> get problem => _problem;
+  final _problem = ValueNotifier<String?>(null);
+
   Future<void> get ready => _ready;
   late final Future<void> _ready;
   final _names = <String, SavedFile>{};
@@ -132,10 +135,13 @@ class Downloads {
       for (final MapEntry(:key, :value) in names.entries) {
         final name = value.name;
         if (!name.startsWith(_outside)) {
-          _names[key] = value;
+          here.contains(name)
+              ? _names[key] = value
+              : await library.saveAgain(key);
         } else if (outside == null || outside.contains(name)) {
           _names[key] = value;
         } else if (restored) {
+          await library.saveAgain(key);
         } else {
           // Deleted by the user, so it isn't downloaded again.
           _names[key] = value;
@@ -425,6 +431,7 @@ class Downloads {
       final file = song.uniqueId;
       try {
         await _save(client, song);
+        _problem.value = null;
       } on _Stopped {
         continue;
       } on _Refused catch (error) {
@@ -433,7 +440,11 @@ class Downloads {
       } on FloodWait catch (error) {
         if (_client != client) continue;
         return _wait(error.wait);
-      } on FileSystemException {
+      } on FileSystemException catch (error) {
+        // 28 is a full disk on both systems.
+        _problem.value = error.osError?.errorCode == 28
+            ? 'There is no space left on this phone.'
+            : 'The songs could not be saved on this phone.';
         return _wait(rest);
       } catch (_) {
         if (_client == client) _tried.add(file);

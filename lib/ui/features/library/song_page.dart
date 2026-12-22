@@ -354,6 +354,7 @@ class _SongPageState extends ConsumerState<SongPage> {
                           _buttons(),
                           const SizedBox(height: 6),
                         ],
+                        if (widget.within.saved) const SaveStatus(),
                         if (note != null) Hint(note),
                       ],
                     ),
