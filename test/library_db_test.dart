@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:drift/drift.dart'
+    show ApplyInterceptor, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/library.dart';
@@ -8,6 +10,24 @@ import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/telegram/song.dart';
 
 import 'songs.dart';
+
+/// Records the query plans.
+class _Asked extends QueryInterceptor {
+  final plans = <String>[];
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    final plan = await executor.runSelect(
+      'EXPLAIN QUERY PLAN $statement',
+      args,
+    );
+    plans.add(plan.map((row) => row['detail']).join(' | '));
+    return executor.runSelect(statement, args);
+  }
+}
 
 void main() {
   test('songs are still there after closing the file', () async {
@@ -39,6 +59,33 @@ void main() {
     db = open();
     expect((await db.select(db.songs).getSingle()).title, 'Surf');
     await db.close();
+  });
+
+  test('a few songs are found without a look at all of them', () async {
+    final asked = _Asked();
+    final library = Library(
+      LibraryDb(NativeDatabase.memory().interceptWith(asked)),
+    );
+    await library.save(
+      [for (var i = 0; i < 9; i++) song(i)],
+      chats: const [Chat(1, 'One')],
+    );
+    await library.played(song(3));
+    await library.wantSaved(['u1-3']);
+    asked.plans.clear();
+    expect(await library.recent(5).first, hasLength(1));
+    expect((await library.nextToSave(const {}))?.messageId, 3);
+    await library.savedSize().first;
+    await library.artists().first;
+    await library.page(within: const Within(artist: 'Raha'));
+    expect(asked.plans, hasLength(5));
+    for (final plan in asked.plans) {
+      expect(plan, isNot(matches(r'SCAN (songs|s)\b(?! USING)')));
+    }
+    expect(asked.plans[3], contains('COVERING INDEX songs_artists'));
+    expect(asked.plans.last, contains('songs_who'));
+    expect(asked.plans.last, isNot(contains('TEMP B-TREE')));
+    await library.close();
   });
 
   test('songs that are added show up right after', () async {

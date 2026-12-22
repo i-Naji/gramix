@@ -118,6 +118,19 @@ final savesProvider = StreamProvider<Map<String, SaveState>>(
   (ref) => ref.watch(libraryProvider)?.saves() ?? Stream.value(const {}),
 );
 
+final savedSizeProvider = StreamProvider<int>(
+  (ref) => ref.watch(libraryProvider)?.savedSize() ?? Stream.value(0),
+);
+
+/// Why a song could not be saved, by [Song.uniqueId].
+final saveProblemProvider = FutureProvider.autoDispose.family<String?, String>((
+  ref,
+  file,
+) async {
+  ref.watch(savesProvider.select((s) => s.value?[file]));
+  return ref.watch(libraryProvider)?.saveProblem(file);
+});
+
 final songCountProvider = StreamProvider.family<int, bool>(
   (ref, liked) =>
       ref.watch(libraryProvider)?.count(within: Within(liked: liked)) ??

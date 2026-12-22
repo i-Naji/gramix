@@ -514,6 +514,17 @@ class Library {
     db.downloads,
   )..where((d) => d.file.equals(file))).getSingleOrNull())?.problem;
 
+  /// The size of all saved songs, in bytes.
+  Stream<int> savedSize() => db
+      .customSelect(
+        'SELECT COALESCE(SUM(s.size), 0) AS size FROM downloads d '
+        'CROSS JOIN songs s ON s.unique_id = d.file '
+        'WHERE ${_isNewest('s')} AND d.name IS NOT NULL',
+        readsFrom: {db.songs, db.downloads},
+      )
+      .watchSingle()
+      .map((row) => row.read<int>('size'));
+
   /// Songs after [after], or before it when [backwards].
   Future<List<Song>> page({
     String query = '',

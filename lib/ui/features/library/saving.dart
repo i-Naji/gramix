@@ -280,6 +280,7 @@ class SaveTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!canSave(ref, song)) return const SizedBox.shrink();
+    final problem = ref.watch(saveProblemProvider(song.uniqueId)).value;
     return SaveBuilder(
       song,
       builder: (context, state, part) => ListTile(
@@ -294,6 +295,7 @@ class SaveTile extends ConsumerWidget {
                 : 'Downloading, ${saveLabel(state, part)}',
         }),
         subtitle: switch (state) {
+          SaveState.failed when problem != null => Text(problem),
           SaveState.waiting => const Text('Tap to cancel'),
           _ => null,
         },
@@ -326,7 +328,7 @@ class SaveStatus extends ConsumerWidget {
       builder: (context, _) {
         final hint = Hint(
           [
-            '${room(0)} on this phone.',
+            '${room(ref.watch(savedSizeProvider).value ?? 0)} on this phone.',
             if (downloads.problem.value case final problem?)
               problem
             else if (waiting > 0)
