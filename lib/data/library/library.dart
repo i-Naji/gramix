@@ -57,9 +57,17 @@ class Within {
     this.playlist,
     this.folder,
     this.smart,
+    this.atLeast,
+    this.atMost,
+    this.since,
   });
   final int? chat, playlist, folder;
 
+  /// In seconds.
+  final int? atLeast, atMost;
+
+  /// In Unix seconds.
+  final int? since;
   final Smart? smart;
 
   final bool liked, saved;
@@ -1285,6 +1293,15 @@ class Library {
     }
     if (within.artist case final artist?) {
       test &= s.who.equals(artistKey(artist));
+    }
+    if (within.atLeast case final seconds?) {
+      test &= s.duration.isBiggerOrEqualValue(seconds);
+    }
+    if (within.atMost case final seconds?) {
+      test &= s.duration.isSmallerOrEqualValue(seconds);
+    }
+    if (within.since case final time?) {
+      test &= s.date.isBiggerOrEqualValue(time);
     }
     if (within.playlist case final playlist?) {
       test &= s.uniqueId.isInQuery(

@@ -9,6 +9,7 @@ import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
 import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/matches.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/chats/chats_page.dart';
@@ -18,6 +19,7 @@ import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
+import 'package:gramix/ui/features/search/song_filter.dart';
 
 enum _Kind {
   all('All'),
@@ -42,11 +44,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   final _list = GlobalKey<TopScrollState>();
   Timer? _typing, _asking;
   _Kind _kind = _Kind.all;
+  var _filter = const SongFilter();
 
   /// The words sent to Telegram, a little later than the field.
   String _far = '';
 
   SongPager? _pager;
+  SongFilter? _opened;
 
   final _artists = Matches<ArtistSongs>((a) => a.words, folded: true);
   final _chats = Matches<ChatSongs>((c) => c.chat.title);
@@ -54,6 +58,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   static const _few = 3, _fewSongs = 8;
 
   String get _text => _query.text.trim();
+  bool get _filtered => _filter.count > 0;
 
   @override
   void dispose() {
@@ -94,12 +99,17 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     _list.currentState?.restart();
     final library = ref.read(libraryProvider);
     final wanted =
-        _kind == _Kind.songs || _kind == _Kind.all && (words(_text).isNotEmpty);
+        _kind == _Kind.songs ||
+        _kind == _Kind.all && (words(_text).isNotEmpty || _filtered);
     if (library == null || !wanted) return setState(_drop);
+    if (_opened != _filter) _drop();
     final pager = _pager;
     if (pager == null) {
+      _opened = _filter;
       _pager = SongPager(
         library,
+        within: _filter.within,
+        order: _filter.order,
         query: _text,
         canMove: () => _list.currentState?.atTop ?? true,
         countChats: true,
@@ -113,6 +123,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   void _drop() {
     _pager?.dispose();
+    _pager = _opened = null;
   }
 
   void _show(_Kind kind) {
@@ -125,6 +136,19 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     _query.text = text;
     _far = text;
+    _searchNow();
+  }
+
+  Future<void> _pickFilter() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final filter = await pickFilter(context, now: _filter);
+    if (filter == null || !mounted) return;
+    _setFilter(filter);
+  }
+
+  void _setFilter(SongFilter filter) {
+    _filter = filter;
+    if (_filtered) _kind = _Kind.songs;
     _searchNow();
   }
 
@@ -169,7 +193,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   bool _isAsking() {
-    if (_kind != _Kind.telegram && (_kind != _Kind.all)) {
+    if (_kind != _Kind.telegram && (_kind != _Kind.all || _filtered)) {
       return false;
     }
     if (_text.length < 2) return false;
@@ -183,7 +207,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       _search();
     });
     final pager = _pager;
-    final mixed = _kind == _Kind.all;
+    final mixed = _kind == _Kind.all && !_filtered;
     return Scaffold(
       // The keyboard closes when the list scrolls.
       resizeToAvoidBottomInset: false,
@@ -219,6 +243,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                           onClear: _searchNow,
                           onDone: _remember,
                         ),
+                      ),
+                      _FilterButton(
+                        _kind == _Kind.songs || _kind == _Kind.all
+                            ? _filter.count
+                            : 0,
+                        onTap: _pickFilter,
                       ),
                     ],
                   ),
@@ -422,12 +452,44 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   List<Widget> _onlySongs(SongPager pager) => [
+    if (_filtered)
+      _heading(
+        _filter.count == 1 ? '1 filter is on' : '${_filter.count} filters on',
+        action: 'Clear filters',
+        onTap: () => _setFilter(const SongFilter()),
+      ),
     if (pager.songs.isNotEmpty)
       _rows(pager)
     else if (!pager.loaded)
       const SliverToBoxAdapter(child: EmptyLines(moving: true))
     else
-      EmptySliver(_noMatches()),
+      EmptySliver(switch (_filter) {
+        SongFilter(liked: true) when _text.isEmpty => const Empty(
+          Icons.favorite_border_rounded,
+          'No liked songs yet',
+          'Tap the heart on a song to keep it here.',
+        ),
+        SongFilter(saved: true) when _text.isEmpty => const Empty(
+          Icons.download_for_offline_outlined,
+          'No downloads yet',
+          'Songs you download play without internet.',
+        ),
+        _ when _filtered => Empty(
+          Icons.filter_alt_off_outlined,
+          'No songs fit',
+          'Try other words or fewer filters.',
+          action: (
+            label: 'Clear filters',
+            onTap: (_) => _setFilter(const SongFilter()),
+          ),
+        ),
+        _ when _text.isNotEmpty => _noMatches(),
+        _ => const Empty(
+          Icons.music_note_outlined,
+          'No songs yet',
+          'Songs show up here once Gramix finds them in your chats.',
+        ),
+      }),
   ];
 
   Widget _rows(SongPager pager, {int? most}) {
@@ -476,3 +538,25 @@ List<String> _recent(Map<String, Object?> settings) =>
       final List<Object?> texts => [...texts.whereType<String>()],
       _ => const [],
     };
+
+class _FilterButton extends StatelessWidget {
+  const _FilterButton(this.count, {required this.onTap});
+  final int count;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: count == 0 ? 'Filter songs' : 'Filter songs, $count on',
+    onPressed: onTap,
+    icon: Badge(
+      isLabelVisible: count > 0,
+      backgroundColor: context.look.fill,
+      textColor: Colors.white,
+      label: Text('$count'),
+      child: Icon(
+        Icons.tune_rounded,
+        size: 26,
+        color: count > 0 ? context.look.accent : null,
+      ),
+    ),
+  );
+}

@@ -72,6 +72,45 @@ void main() {
       expect((await store.load())?.cover, isNull);
     });
 
+    test('knows the list the songs came from', () async {
+      const lists = [
+        SongList(
+          Within(chat: -100, folder: 2, smart: Smart.popular, artist: 'Sea'),
+          query: 'surf',
+          order: SongOrder.views,
+        ),
+        SongList(Within(playlist: 3, liked: true, saved: true)),
+        SongList(Within(atLeast: 60, atMost: 300, since: 1700000000)),
+        SongList.channel(-1007),
+        SongList.tag('🎧'),
+        SongList.profile(5),
+      ];
+      final queue = PlayQueue.of(shelf.songs('AB'));
+      for (final list in lists) {
+        await store.save(
+          queue,
+          Duration.zero,
+          from: (
+            list: list,
+            end: shelf.song('B').song,
+            here: null,
+            backwards: true,
+          ),
+        );
+        final from = (await store.load())!.from!;
+        expect(from.list.toJson(), list.toJson());
+        expect((from.end?.title, from.here, from.backwards), ('B', null, true));
+      }
+      expect(lists.first.toJson(), {
+        'chat': -100,
+        'folder': 2,
+        'artist': 'Sea',
+        'smart': 'popular',
+        'query': 'surf',
+        'order': 'views',
+      });
+    });
+
     test('a mix can be undone after a restart', () async {
       final mixed = PlayQueue.of(
         shelf.songs('ABCDEFGH'),
