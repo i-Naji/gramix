@@ -16,6 +16,7 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/library_page.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/player/player_frame.dart';
+import 'package:gramix/ui/features/search/search_page.dart';
 
 /// The four tabs. Each keeps its own pages and scroll position.
 class Shell extends ConsumerStatefulWidget {
@@ -39,6 +40,12 @@ class ShellState extends ConsumerState<Shell> {
             'Chats',
             Icons.chat_bubble_outline_rounded,
             Icons.chat_bubble_rounded,
+          ),
+          (
+            const SearchPage(),
+            'Search',
+            Icons.search_rounded,
+            Icons.search_rounded,
           ),
           (
             const LibraryPage(),
