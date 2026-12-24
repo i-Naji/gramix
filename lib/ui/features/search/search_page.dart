@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
+import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
@@ -55,6 +57,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   final _artists = Matches<ArtistSongs>((a) => a.words, folded: true);
   final _chats = Matches<ChatSongs>((c) => c.chat.title);
+  final _waiting = Matches<Chat>((c) => c.title);
 
   static const _few = 3, _fewSongs = 8;
 
@@ -375,11 +378,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   List<Widget> _allChats() {
     final all = ref.watch(chatsProvider).value;
-    final found = _chats.of(all, _text);
+    final found = _chats.of(all, _text), waiting = _unread();
     return [
       if (all == null)
         const SliverToBoxAdapter(child: EmptyLines(round: true, moving: true))
-      else if (found.isEmpty)
+      else if (found.isEmpty && waiting.isEmpty)
         EmptySliver(
           _text.isNotEmpty
               ? _noMatches()
@@ -393,6 +396,27 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         itemCount: found.length,
         itemBuilder: (_, i) => ChatRow(found[i], onOpen: _remember),
       ),
+      SliverList.builder(
+        itemCount: waiting.length,
+        itemBuilder: (_, i) => WaitingRow(waiting[i], onOpen: _remember),
+      ),
+    ];
+  }
+
+  /// Chats without songs so far, found by name.
+  List<Chat> _unread() {
+    if (_text.isEmpty) return const [];
+    final found = _waiting.of(
+      ref.watch(waitingChatsProvider(false)).value,
+      _text,
+    );
+    final listed = {
+      for (final c in ref.watch(everyChatProvider).value ?? const <ChatSongs>[])
+        c.chat.id,
+    };
+    return [
+      for (final chat in found)
+        if (!listed.contains(chat.id)) chat,
     ];
   }
 
@@ -400,9 +424,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   List<Widget> _mixed(SongPager pager) {
     final artists = _named(ref.watch(artistsProvider).value);
     final chats = _chats.of(ref.watch(chatsProvider).value, _text);
+    final waiting = _unread();
     final songs = pager.songs;
     final nothing =
-        pager.loaded && songs.isEmpty && artists.isEmpty && chats.isEmpty;
+        pager.loaded &&
+        songs.isEmpty &&
+        artists.isEmpty &&
+        chats.isEmpty &&
+        waiting.isEmpty;
     final far = _text.length > 1;
     return [
       if (artists.isNotEmpty) ...[
@@ -418,16 +447,18 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           ],
         ),
       ],
-      if (chats.isNotEmpty) ...[
+      if (chats.isNotEmpty || waiting.isNotEmpty) ...[
         _heading(
           'Chats',
-          action: chats.length > _few ? 'Show all' : null,
+          action: chats.length + waiting.length > _few ? 'Show all' : null,
           onTap: () => _show(_Kind.chats),
         ),
         SliverList.list(
           children: [
             for (final chat in chats.take(_few))
               ChatRow(chat, onOpen: _remember),
+            for (final chat in waiting.take(max(0, _few - chats.length)))
+              WaitingRow(chat, onOpen: _remember),
           ],
         ),
       ],

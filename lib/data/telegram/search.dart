@@ -4,6 +4,8 @@ import 'package:gramix/data/telegram/song.dart';
 /// A public channel or group. [members] is 0 when it isn't known.
 typedef FoundChat = ({Chat chat, int members, bool joined, int? songs});
 
+enum Joined { yes, asked, no }
+
 /// Public channels and groups by name, without your own.
 Future<List<FoundChat>> findChats(Invoke call, String query) async => _chats(
   call,
@@ -124,4 +126,13 @@ Future<ChatAudioPage> profileSongs(
     next: audios.isEmpty ? 0 : offset + audios.length,
     total: page['total_count'] as int?,
   );
+}
+
+Future<Joined> joinChat(Invoke call, int chat) async {
+  final result = await call({'@type': 'joinChat', 'chat_id': chat});
+  return switch (result['@type']) {
+    'chatJoinResultSuccess' || 'ok' => Joined.yes,
+    'chatJoinResultRequestSent' => Joined.asked,
+    _ => Joined.no,
+  };
 }

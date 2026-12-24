@@ -95,6 +95,12 @@ class LibrarySync {
     unawaited(findFolders());
   }
 
+  /// Adds a chat you just joined.
+  Future<void> joined(Chat chat) async {
+    await library.save([], chats: [chat]);
+    look();
+  }
+
   Future<void>? _finding;
   bool _findAgain = false, _notFound = false;
 

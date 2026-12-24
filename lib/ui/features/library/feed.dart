@@ -27,6 +27,13 @@ Provider<AsyncValue<T>> _from<T>(Stream<T> Function(Library library) find) {
 /// Every chat with music, also the archived ones.
 final everyChatProvider = _from((library) => library.chats());
 
+/// Your chats without songs so far. With true also the archived ones.
+final waitingChatsProvider = StreamProvider.autoDispose
+    .family<List<Chat>, bool>(
+      (ref, archived) =>
+          ref.watch(libraryProvider)?.waiting(archived: archived) ??
+          Stream.value(const []),
+    );
 final inFolderProvider = StreamProvider.autoDispose.family<Set<int>, int>(
   (ref, folder) =>
       ref.watch(libraryProvider)?.inFolder(folder) ?? Stream.value(const {}),

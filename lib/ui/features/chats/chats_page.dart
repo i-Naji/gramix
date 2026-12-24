@@ -11,6 +11,7 @@ import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/top.dart';
+import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/chat_filter.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
@@ -89,7 +90,11 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
     final waiting = want.isEmpty
         ? const <Chat>[]
         : [
-            for (final chat in const <Chat>[])
+            for (final chat
+                in ref
+                        .watch(waitingChatsProvider(filter.folder != null))
+                        .value ??
+                    const <Chat>[])
               if (!listed.contains(chat.id) &&
                   (inside?.contains(chat.id) ??
                       fitsFilter(ref, filter, chat)) &&
@@ -193,6 +198,10 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
           SliverList.builder(
             itemCount: chats.length,
             itemBuilder: (_, i) => ChatRow(chats[i]),
+          ),
+          SliverList.builder(
+            itemCount: waiting.length,
+            itemBuilder: (_, i) => WaitingRow(waiting[i]),
           ),
         ],
       ),

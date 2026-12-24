@@ -1225,6 +1225,30 @@ class Library {
     return [for (final row in await find.get()) (id: row.id, from: row.older!)];
   }
 
+  /// Your chats without songs so far.
+  Stream<List<Chat>> waiting({bool archived = false}) => steady(
+    _changesOf([db.chats, db.songs, db.folderChats, db.syncState]),
+    () async => [
+      for (final row
+          in await db
+              .customSelect(
+                'SELECT id, title, kind, photo FROM (SELECT *, id AS chat FROM '
+                "chats) c WHERE older >= 0 AND title != '' AND NOT EXISTS "
+                '(SELECT 1 FROM songs WHERE chat = c.id) '
+                '${archived ? '' : 'AND NOT ${isHidden('c')} '}ORDER BY title',
+              )
+              .get())
+        Chat(
+          row.read<int>('id'),
+          row.read<String>('title'),
+          kind: ChatKind.values[row.read<int>('kind')],
+          photo: row.readNullable<Uint8List>('photo'),
+        ),
+    ],
+    same: (a, b) => alike(a, b, sameChat),
+    rest: (_) => const Duration(seconds: 2),
+  );
+
   /// All chats of a folder, also those without music.
   Stream<Set<int>> inFolder(int folder) =>
       (db.select(db.folderChats)..where((f) => f.folder.equals(folder)))

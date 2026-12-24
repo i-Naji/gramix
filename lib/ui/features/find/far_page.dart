@@ -9,6 +9,7 @@ import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/features/find/far_songs.dart';
 import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/chat_header.dart';
@@ -32,6 +33,8 @@ class FarPage extends ConsumerStatefulWidget {
 
 class _FarPageState extends ConsumerState<FarPage> {
   late final _songs = FarSongs(_page);
+  Joined? _joined;
+  bool _joining = false;
 
   Chat get chat => widget.chat;
   bool get _profile => chat.kind == ChatKind.person;
@@ -40,6 +43,18 @@ class _FarPageState extends ConsumerState<FarPage> {
   void initState() {
     super.initState();
     ref.read(libraryProvider)?.meet(chat);
+    unawaited(_look());
+  }
+
+  Future<void> _look() async {
+    final ask = ref.read(askProvider);
+    if (ask == null || _profile) return;
+    try {
+      final found = await foundChat(ask, chat.id);
+      if (mounted && found!.joined) setState(() => _joined = Joined.yes);
+    } catch (_) {
+      // The button stays, and joining shows the error.
+    }
   }
 
   @override
@@ -63,8 +78,31 @@ class _FarPageState extends ConsumerState<FarPage> {
     list: _profile ? SongList.profile(chat.id) : SongList.channel(chat.id),
   );
 
+  Future<void> _join() async {
+    final ask = ref.read(askProvider);
+    if (ask == null || _joining) return;
+    final sync = ref.read(sessionProvider).library;
+    setState(() => _joining = true);
+    String? problem;
+    try {
+      final joined = await joinChat(ask, chat.id);
+      if (joined == Joined.yes) await sync?.joined(chat);
+      if (joined == Joined.no) {
+        problem = 'This one can only be joined in Telegram.';
+      } else {
+        _joined = joined;
+      }
+    } catch (error) {
+      problem = why(error);
+    }
+    if (!mounted) return;
+    setState(() => _joining = false);
+    if (problem != null) say(context, problem, wrong: true);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final online = ref.watch(askProvider) != null;
     return Scaffold(
       body: ListenableBuilder(
         listenable: _songs,
@@ -94,6 +132,7 @@ class _FarPageState extends ConsumerState<FarPage> {
                       ),
                       const SizedBox(height: 10),
                     ],
+                    if (!_profile) _joinButton(online),
                     if (_songs.problem case final problem?) ...[
                       Hint(why(problem)),
                       TextButton(
@@ -125,4 +164,18 @@ class _FarPageState extends ConsumerState<FarPage> {
       ),
     );
   }
+
+  Widget _joinButton(bool online) => OutlinedButton.icon(
+    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+    onPressed: online && !_joining && _joined == null ? _join : null,
+    icon: Icon(
+      _joined == null ? Icons.add_rounded : Icons.check_rounded,
+      size: 22,
+    ),
+    label: Text(switch (_joined) {
+      Joined.yes => 'Joined',
+      Joined.asked => 'Asked to join',
+      _ => chat.kind == ChatKind.channel ? 'Join channel' : 'Join group',
+    }),
+  );
 }

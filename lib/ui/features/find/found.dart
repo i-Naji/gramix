@@ -4,12 +4,14 @@ import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/ui/core/clock.dart';
+import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/find/far_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
+import 'package:gramix/ui/features/shell/shell.dart';
 
 /// Null while we are not connected.
 final askProvider = Provider<Invoke?>((ref) {
@@ -134,6 +136,45 @@ class FoundRow extends StatelessWidget {
               ),
             ),
             if (found.joined) Line('Joined', size: 13, color: look.accent),
+            Icon(Icons.chevron_right_rounded, color: look.muted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One of your chats that has no songs here yet.
+class WaitingRow extends StatelessWidget {
+  const WaitingRow(this.chat, {super.key, this.onOpen});
+  final Chat chat;
+  final VoidCallback? onOpen;
+  @override
+  Widget build(BuildContext context) {
+    final look = context.look;
+    return InkWell(
+      onTap: () {
+        onOpen?.call();
+        Shell.of(context)?.openChat(chat, mine: true);
+      },
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: context.fit(9, 7),
+        ),
+        child: Row(
+          children: [
+            ChatArt(chat, size: context.fit(58, 50)),
+            SizedBox(width: context.fit(16, 12)),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Line.title(chat.title, size: 17),
+                  const Line('Open to look for songs', size: 14),
+                ],
+              ),
+            ),
             Icon(Icons.chevron_right_rounded, color: look.muted),
           ],
         ),
