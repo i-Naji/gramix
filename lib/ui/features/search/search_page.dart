@@ -23,6 +23,7 @@ import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
 import 'package:gramix/ui/features/search/song_filter.dart';
+import 'package:gramix/ui/features/search/telegram_results.dart';
 
 enum _Kind {
   all('All'),
@@ -268,7 +269,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               ],
             ),
             slivers: switch (_kind) {
-              _Kind.telegram => [],
+              _Kind.telegram => [
+                TelegramResults(
+                  _far,
+                  typed: () => _text,
+                  onOpen: () => _remember(_far),
+                ),
+              ],
               _Kind.artists => _allArtists(),
               _Kind.chats => _allChats(),
               _ when pager == null => _start(),
@@ -480,6 +487,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             sliver: SliverToBoxAdapter(
               child: Hint('No matches in your music.'),
             ),
+          ),
+        if (far)
+          TelegramResults(
+            _far,
+            typed: () => _text,
+            onOpen: _remember,
+            brief: true,
           ),
       ],
     ];

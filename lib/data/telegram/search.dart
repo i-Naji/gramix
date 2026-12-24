@@ -4,6 +4,16 @@ import 'package:gramix/data/telegram/song.dart';
 /// A public channel or group. [members] is 0 when it isn't known.
 typedef FoundChat = ({Chat chat, int members, bool joined, int? songs});
 
+/// How many post searches are [left] today, or how long to [wait].
+typedef PostSearches = ({int left, Duration wait, bool free});
+
+typedef FoundPosts = ({
+  List<Song> songs,
+  List<Chat> chats,
+  String next,
+  PostSearches? searches,
+});
+
 enum Joined { yes, asked, no }
 
 /// Public channels and groups by name, without your own.
@@ -109,6 +119,57 @@ Future<({List<Song> songs, String next})> findSongs(
   return (
     songs: songsFrom((page['messages'] as List).cast<Json>()),
     next: page['next_offset'] as String? ?? '',
+  );
+}
+
+PostSearches _searches(Json limits) => (
+  left: limits['remaining_free_query_count'] as int? ?? 0,
+  wait: Duration(seconds: limits['next_free_query_in'] as int? ?? 0),
+  free: limits['is_current_query_free'] == true,
+);
+
+/// Asks without using up a search.
+Future<PostSearches> postSearches(Invoke call, String query) async => _searches(
+  await call({'@type': 'getPublicPostSearchLimits', 'query': query}),
+);
+
+/// Songs in all public channels. Null when no free search is left.
+Future<FoundPosts?> findPosts(
+  Invoke call,
+  String query, {
+  String offset = '',
+}) async {
+  final posts = <Json>[];
+  PostSearches? searches;
+  var next = offset;
+  // Most posts have no song. More pages of a search are free.
+  for (var part = 0; part < 5; part++) {
+    final page = await call({
+      '@type': 'searchPublicPosts',
+      'query': query,
+      'offset': next,
+      'limit': 100,
+      'star_count': 0,
+    });
+    if (page['are_limits_exceeded'] == true) return null;
+    if (page['search_limits'] case final Json limits) {
+      searches = _searches(limits);
+    }
+    posts.addAll((page['messages'] as List).cast<Json>());
+    final last = next;
+    next = page['next_offset'] as String? ?? '';
+    if (next.isEmpty || next == last || songsFrom(posts).isNotEmpty) break;
+  }
+  final songs = songsFrom(posts);
+  final chats = await Future.wait([
+    for (final id in {for (final song in songs) song.chatId})
+      _chat(call, id).then((c) => c, onError: (Object _) => null),
+  ]);
+  return (
+    songs: songs,
+    chats: [...chats.nonNulls],
+    next: next,
+    searches: searches,
   );
 }
 
