@@ -17,6 +17,7 @@ import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/top.dart';
+import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/chat_header.dart';
 import 'package:gramix/ui/features/library/list_menu.dart';
 import 'package:gramix/ui/features/library/playlist_order_page.dart';
@@ -310,6 +311,9 @@ class _SongPageState extends ConsumerState<SongPage> {
   Widget build(BuildContext context) {
     ref.listen(libraryProvider, (_, now) {
       if (now != null) _reopen(now);
+    });
+    ref.listen(askProvider, (_, now) {
+      if (now != null) unawaited(_pager.retry());
     });
     final sync = ref.watch(sessionProvider.select((s) => s.library));
     // Needed for a tap on the status bar or on the tab.

@@ -14,6 +14,7 @@ import 'package:gramix/data/telegram/song.dart';
 
 export 'folders.dart';
 export 'request.dart';
+export 'search.dart';
 export 'song.dart';
 
 String newKey() {

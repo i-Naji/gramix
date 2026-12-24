@@ -13,6 +13,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/matches.dart';
 import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/chats/chats_page.dart';
+import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/artists_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
@@ -196,8 +197,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (_kind != _Kind.telegram && (_kind != _Kind.all || _filtered)) {
       return false;
     }
-    if (_text.length < 2) return false;
-    return _text != _far;
+    if (_text.length < 2 || ref.watch(askProvider) == null) return false;
+    return _text != _far ||
+        ref.watch(foundSongsProvider(_far)).isLoading ||
+        ref.watch(foundChatsProvider(_far)).isLoading;
   }
 
   @override
@@ -437,7 +440,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         _rows(pager, most: _fewSongs),
       ] else if (!pager.loaded)
         const SliverToBoxAdapter(child: EmptyLines(moving: true)),
-      if (nothing && (!far))
+      if (nothing && (!far || ref.watch(askProvider) == null))
         EmptySliver(_noMatches())
       else ...[
         if (nothing)

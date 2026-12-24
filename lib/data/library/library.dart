@@ -952,6 +952,16 @@ class Library {
     ];
   }
 
+  /// Which of these files are in the library.
+  Future<Set<String>> known(Iterable<String> files) async {
+    final find = db.selectOnly(db.songs, distinct: true)
+      ..addColumns([db.songs.uniqueId])
+      ..where(
+        db.songs.uniqueId.isIn(files) & db.songs.uniqueId.equals('').not(),
+      );
+    return {for (final row in await find.get()) row.read(db.songs.uniqueId)!};
+  }
+
   /// How many chats each file is in, if more than one.
   Future<Map<String, int>> chatCounts(Iterable<String> files) async {
     final count = db.songs.chat.count(distinct: true);

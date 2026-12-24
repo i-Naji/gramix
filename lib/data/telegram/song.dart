@@ -16,6 +16,9 @@ class Chat {
   final Uint8List? photo;
 }
 
+/// Only posts in channels and supergroups have links.
+bool canLink(int chatId) => chatId < -1000000000000;
+
 /// Null for a secret chat. [me] is our own id, for Saved Messages.
 Chat? chatFrom(Json chat, {required int me}) {
   final id = chat['id'] as int;

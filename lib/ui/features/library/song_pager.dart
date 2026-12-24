@@ -196,6 +196,12 @@ class SongPager extends ChangeNotifier {
   Future<void> more() =>
       _end && (problem != null) ? Future.value() : _more ??= _next();
 
+  Future<void> retry() {
+    if (problem == null) return Future.value();
+    problem = null;
+    return more();
+  }
+
   Future<void> _next() async {
     final turn = _turn;
     await _loading;

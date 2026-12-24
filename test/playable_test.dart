@@ -132,6 +132,26 @@ void main() {
         throwsA(isA<TimeoutException>()),
       );
     });
+
+    test('keeps its cover for as long as the connection', () async {
+      final first = FakeClient(), second = FakeClient();
+      first.replies['getUserProfileAudios'] = {
+        'audios': [
+          {
+            ...message(31)['content']['audio'] as Json,
+            'album_cover_thumbnail': {
+              'file': {'id': 77},
+            },
+          },
+        ],
+      };
+      final song = (await profileSongs(first.call, 7)).songs.single;
+      for (final (client, covers) in [(first, 1), (second, 0)]) {
+        client.fresh = song.withFile(5);
+        await playable(() => client, song.withFile(0)).cover!();
+        expect(client.asked('downloadFile'), hasLength(covers));
+      }
+    });
   });
 
   test('a file without a name of its own is known by its size', () async {
