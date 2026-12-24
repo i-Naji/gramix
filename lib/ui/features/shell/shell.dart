@@ -11,6 +11,7 @@ import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/features/chats/chats_page.dart';
+import 'package:gramix/ui/features/find/far_page.dart';
 import 'package:gramix/ui/features/home/home_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/library_page.dart';
@@ -71,14 +72,18 @@ class ShellState extends ConsumerState<Shell> {
   final _seen = {0};
 
   /// [mine] is for one of your chats that has no songs here yet.
-  void openChat(Chat chat) {
+  void openChat(Chat chat, {bool mine = false}) {
+    final all = ref.read(everyChatProvider).value;
+    final far = !mine && all != null && !all.any((c) => c.chat.id == chat.id);
     _tabs[_tab].pages.currentState?.push(
       MaterialPageRoute<void>(
-        builder: (_) => SongPage(
-          title: chat.title,
-          within: Within(chat: chat.id),
-          chat: chat,
-        ),
+        builder: (_) => far
+            ? FarPage(chat)
+            : SongPage(
+                title: chat.title,
+                within: Within(chat: chat.id),
+                chat: chat,
+              ),
       ),
     );
   }

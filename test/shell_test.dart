@@ -16,6 +16,7 @@ import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/range_server.dart';
+import 'package:gramix/ui/features/find/far_page.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/theme.dart';
@@ -975,6 +976,18 @@ void main() {
         await leave(tester);
       });
     }
+
+    testWidgets('a friend you play from still opens with their profile', (
+      tester,
+    ) async {
+      const friend = Chat(77, 'Sara', kind: ChatKind.person);
+      await show(tester);
+      await library.save([], chats: const [friend]);
+      tester.state<ShellState>(find.byType(Shell)).openChat(friend);
+      await wait(tester);
+      expect(find.byType(FarPage), findsOneWidget);
+      await leave(tester);
+    });
   });
 
   testWidgets('a tablet has the tabs beside the page', (tester) async {

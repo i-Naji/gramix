@@ -1,0 +1,128 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:gramix/ui/features/library/first_search.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/song_list.dart';
+import 'package:gramix/data/session.dart';
+import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/ui/core/glass.dart';
+import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/features/find/far_songs.dart';
+import 'package:gramix/ui/features/find/found.dart';
+import 'package:gramix/ui/features/library/chat_header.dart';
+import 'package:gramix/ui/features/library/feed.dart';
+import 'package:gramix/ui/features/library/song_actions.dart';
+import 'package:gramix/ui/features/library/song_row.dart';
+
+Future<void> openFar(BuildContext context, Chat chat, {int members = 0}) =>
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => FarPage(chat, members: members)),
+    );
+
+/// The songs of a channel you are not in, or on a profile.
+class FarPage extends ConsumerStatefulWidget {
+  const FarPage(this.chat, {super.key, this.members = 0});
+  final Chat chat;
+  final int members;
+  @override
+  ConsumerState<FarPage> createState() => _FarPageState();
+}
+
+class _FarPageState extends ConsumerState<FarPage> {
+  late final _songs = FarSongs(_page);
+
+  Chat get chat => widget.chat;
+  bool get _profile => chat.kind == ChatKind.person;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.read(libraryProvider)?.meet(chat);
+  }
+
+  @override
+  void dispose() {
+    _songs.dispose();
+    super.dispose();
+  }
+
+  Future<ChatAudioPage> _page(int from) async {
+    final client = ref.read(sessionProvider.notifier).client;
+    if (client == null) throw const NoConnection('You are not connected.');
+    if (!_profile) return client.chatAudio(chat.id, from: from);
+    return profileSongs(client.call, chat.id, offset: from);
+  }
+
+  Future<void> _play(int index, {bool? shuffled}) => playLoaded(
+    ref,
+    _songs.songs,
+    index,
+    shuffled: shuffled ?? isShuffled(ref),
+    list: _profile ? SongList.profile(chat.id) : SongList.channel(chat.id),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: ListenableBuilder(
+        listenable: _songs,
+        builder: (context, _) {
+          final songs = _songs.songs;
+          return CustomScrollView(
+            slivers: [
+              ChatHeader(
+                chat,
+                title: chat.title,
+                detail: _profile
+                    ? 'Music on their profile'
+                    : foundDetail(chat, widget.members),
+                actions: [],
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                sliver: SliverList.list(
+                  children: [
+                    if (songs.isNotEmpty) ...[
+                      PlayButtons(
+                        onPlay: () => _play(0, shuffled: false),
+                        onShuffle: () => _play(
+                          Random().nextInt(songs.length),
+                          shuffled: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (_songs.problem case final problem?) ...[
+                      Hint(why(problem)),
+                      TextButton(
+                        onPressed: _songs.more,
+                        child: const Text('Try again'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (!_songs.loaded && _songs.problem == null)
+                const SliverToBoxAdapter(child: EmptyLines(moving: true)),
+              SliverPrototypeExtentList.builder(
+                prototypeItem: songRowSize,
+                itemCount: songs.length,
+                itemBuilder: (context, i) {
+                  if (i >= songs.length - 40 && _songs.problem == null) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) unawaited(_songs.more());
+                    });
+                  }
+                  return SongRow(songs[i], onTap: () => _play(i));
+                },
+              ),
+              const SliverToBoxAdapter(child: EndRoom()),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

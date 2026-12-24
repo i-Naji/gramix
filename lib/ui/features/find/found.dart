@@ -7,6 +7,7 @@ import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
+import 'package:gramix/ui/features/find/far_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 
@@ -112,6 +113,7 @@ class FoundRow extends StatelessWidget {
     return InkWell(
       onTap: () {
         onOpen?.call();
+        openFar(context, found.chat, members: found.members);
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
