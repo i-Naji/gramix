@@ -16,6 +16,12 @@ Future<List<FoundChat>> findChats(Invoke call, String query) async => _chats(
   }),
 );
 
+/// Channels that share many subscribers with this one.
+Future<List<FoundChat>> similarChats(Invoke call, int channel) async => _chats(
+  call,
+  await call({'@type': 'getChatSimilarChats', 'chat_id': channel}),
+);
+
 Future<List<FoundChat>> _chats(Invoke call, Json found) async {
   final chats = await Future.wait([
     for (final id in (found['chat_ids'] as List).cast<int>())

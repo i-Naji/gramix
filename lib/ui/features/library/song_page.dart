@@ -199,7 +199,7 @@ class _SongPageState extends ConsumerState<SongPage> {
   }
 
   Future<void> _menu() {
-    final within = widget.within;
+    final within = widget.within, chat = widget.chat;
     final playlist = within.playlist;
     final some = _pager.hasSongs;
     return showListMenu(
@@ -231,6 +231,14 @@ class _SongPageState extends ConsumerState<SongPage> {
                 shown: _pager.query.isEmpty ? const [] : _pager.songs,
               );
             },
+          ),
+        if (chat?.kind == ChatKind.channel && ref.read(askProvider) != null)
+          MenuRow(
+            Icons.hub_outlined,
+            'Similar channels',
+            onTap: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => SimilarPage(chat!))),
           ),
         if (playlist != null) ...[
           MenuRow(

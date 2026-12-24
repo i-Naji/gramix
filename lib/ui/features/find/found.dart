@@ -1,3 +1,4 @@
+import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/words.dart';
@@ -9,6 +10,7 @@ import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/find/far_page.dart';
+import 'package:gramix/ui/features/library/chat_header.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
@@ -58,6 +60,15 @@ final foundSongsProvider = FutureProvider.autoDispose
       }
       return [...found.values];
     }, retry: _never);
+
+final similarProvider = FutureProvider.autoDispose.family<List<FoundChat>, int>(
+  (ref, channel) async {
+    final ask = ref.watch(askProvider);
+    if (ask == null) return const [];
+    return _met(ref, await similarChats(ask, channel));
+  },
+  retry: _never,
+);
 
 /// A second try can cost one of the few searches.
 Duration? _never(int count, Object error) => null;
@@ -181,4 +192,54 @@ class WaitingRow extends StatelessWidget {
       ),
     );
   }
+}
+
+class SimilarButton extends StatelessWidget {
+  const SimilarButton(this.chat, {super.key});
+  final Chat chat;
+  @override
+  Widget build(BuildContext context) => OnPicture(
+    tooltip: 'Similar channels',
+    icon: Icons.hub_outlined,
+    onPressed: () => Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => SimilarPage(chat))),
+  );
+}
+
+class SimilarPage extends ConsumerWidget {
+  const SimilarPage(this.chat, {super.key});
+  final Chat chat;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final found = ref.watch(similarProvider(chat.id));
+    return Scaffold(
+      appBar: AppBar(title: Line.title('Like ${chat.title}', size: 20)),
+      body: switch (found) {
+        AsyncData(value: []) => const _Middle(
+          'Telegram knows no channels like this one.',
+        ),
+        AsyncData(:final value) => ListView.builder(
+          itemCount: value.length,
+          itemBuilder: (_, i) => FoundRow(value[i]),
+        ),
+        AsyncError(:final error) => _Middle(why(error)),
+        _ => const SingleChildScrollView(
+          child: EmptyLines(round: true, moving: true),
+        ),
+      },
+    );
+  }
+}
+
+class _Middle extends StatelessWidget {
+  const _Middle(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Hint(text),
+    ),
+  );
 }

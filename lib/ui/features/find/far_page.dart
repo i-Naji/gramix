@@ -116,7 +116,10 @@ class _FarPageState extends ConsumerState<FarPage> {
                 detail: _profile
                     ? 'Music on their profile'
                     : foundDetail(chat, widget.members),
-                actions: [],
+                actions: [
+                  if (chat.kind == ChatKind.channel && online)
+                    SimilarButton(chat),
+                ],
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
