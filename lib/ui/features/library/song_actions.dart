@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/song_list.dart';
+import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/session.dart';
+import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/sleep_timer.dart';
@@ -16,6 +19,7 @@ import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/core/pictures.dart';
+import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/player/sleep_sheet.dart';
@@ -185,6 +189,7 @@ class _SongSheet extends ConsumerWidget {
       final chat = ref.watch(chatProvider(song.chatId));
       if (chat != null) copies = [(chat: chat, song: song)];
     }
+    final post = ref.watch(postProvider(song)).value;
     final library = ref.watch(libraryProvider);
     final session = ref.read(sessionProvider.notifier);
     final audio = ref.read(playbackProvider);
@@ -223,6 +228,7 @@ class _SongSheet extends ConsumerWidget {
               LikeButton(song, size: 28),
             ],
           ),
+          if (post != null) _Post(song, post),
           const SizedBox(height: 16),
           FilledButton(
             onPressed: () {
@@ -323,6 +329,151 @@ class _SongSheet extends ConsumerWidget {
     await library.addTo(await library.addPlaylist(name), song);
     return name;
   }
+}
+
+/// Views, reactions and the caption of a post.
+class _Post extends ConsumerWidget {
+  const _Post(this.song, this.post);
+  final Song song;
+  final Post post;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final words = ref.watch(showPostsProvider);
+    final caption = words && post.parts.isNotEmpty;
+    final comments = words && post.open && hasLink(song);
+    final facts =
+        post.views > 0 ||
+        post.reactions.isNotEmpty ||
+        ref.watch(askProvider) != null;
+    if (!caption && !comments && !facts) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (caption) ...[_Caption(song, post), const SizedBox(height: 10)],
+        ],
+      ),
+    );
+  }
+}
+
+/// The caption. Times in it go to that place in the song.
+class _Caption extends ConsumerStatefulWidget {
+  const _Caption(this.song, this.post);
+  final Song song;
+  final Post post;
+  @override
+  ConsumerState<_Caption> createState() => _CaptionState();
+}
+
+class _CaptionState extends ConsumerState<_Caption> {
+  final _taps = <TapGestureRecognizer>[];
+  late List<InlineSpan> _spans;
+  bool _open = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _write();
+  }
+
+  @override
+  void didUpdateWidget(_Caption old) {
+    super.didUpdateWidget(old);
+    if (old.post != widget.post) _write();
+  }
+
+  @override
+  void dispose() {
+    _drop();
+    super.dispose();
+  }
+
+  void _drop() {
+    for (final tap in _taps) {
+      tap.dispose();
+    }
+    _taps.clear();
+  }
+
+  void _write() {
+    _drop();
+    final accent = TextStyle(color: context.look.accent);
+    _spans = [
+      for (final part in widget.post.parts)
+        if (part.link == null && part.at == null)
+          TextSpan(text: drawable(part.text))
+        else
+          TextSpan(text: part.text, style: accent, recognizer: _tap(part)),
+    ];
+  }
+
+  TapGestureRecognizer _tap(PostPart part) {
+    final tap = TapGestureRecognizer()
+      ..onTap = () async {
+        if (part.at case final at?) {
+          final session = ref.read(sessionProvider.notifier);
+          await ref
+              .read(playbackProvider)
+              .playAt(session.playableFrom(widget.song), at);
+        } else if (hides(part) &&
+            !await askYes(
+              context,
+              title: 'Open this link?',
+              text: '${part.link}',
+              yes: 'Open',
+            )) {
+          return;
+        } else if (mounted) {
+          say(context, 'This link can\'t be opened.', wrong: true);
+        }
+      };
+    _taps.add(tap);
+    return tap;
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, size) {
+      const style = TextStyle(fontSize: 15, height: 1.5);
+      final text = TextSpan(children: _spans);
+      final direction = directionOf(widget.post.text);
+      final probe = TextPainter(
+        text: TextSpan(
+          style: DefaultTextStyle.of(context).style.merge(style),
+          children: _spans,
+        ),
+        maxLines: 4,
+        textDirection: direction,
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: size.maxWidth);
+      final long = probe.didExceedMaxLines;
+      probe.dispose();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text.rich(
+            text,
+            maxLines: _open ? null : 4,
+            overflow: _open ? null : TextOverflow.ellipsis,
+            textDirection: direction,
+            style: style,
+          ),
+          if (long)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                onPressed: () => setState(() => _open = !_open),
+                child: Text(_open ? 'Show less' : 'Show all'),
+              ),
+            ),
+        ],
+      );
+    },
+  );
 }
 
 class _Copy extends ConsumerWidget {

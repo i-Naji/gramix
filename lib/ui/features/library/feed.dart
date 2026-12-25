@@ -157,6 +157,17 @@ final copiesProvider = FutureProvider.autoDispose
           await ref.watch(libraryProvider)?.copies(file) ?? const [],
     );
 
+final postProvider = FutureProvider.autoDispose.family<Post?, Song>((
+  ref,
+  song,
+) async {
+  final online = ref.watch(
+    sessionProvider.select((s) => s.stage == SessionStage.ready),
+  );
+  if (!online || song.chatId == 0 || song.messageId <= 0) return null;
+  return ref.read(sessionProvider.notifier).client?.postOf(song);
+});
+
 /// The current song, playing or not.
 final currentSongProvider = StreamProvider<Song?>((ref) {
   final audio = ref.watch(playbackProvider);
