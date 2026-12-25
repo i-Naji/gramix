@@ -9,6 +9,11 @@ final settingsProvider = NotifierProvider<Settings, Map<String, Object?>>(
   Settings.new,
 );
 
+/// Captions and comments next to songs. Off by default.
+final showPostsProvider = Provider<bool>(
+  (ref) => ref.watch(settingsProvider.select((s) => s['posts'] == true)),
+);
+
 final glassProvider = Provider<bool>(
   (ref) => ref.watch(settingsProvider.select((s) => s['glass'] != false)),
 );

@@ -121,6 +121,10 @@ class FakeClient implements TelegramClient {
 
   Uri? link;
 
+  Post? post;
+  @override
+  Future<Post?> postOf(Song song) async => post;
+
   /// What [audio] answers for each offset: a page or an error to throw.
   final pages = <String, List<Object>>{};
   final askedPages = <({String offset, int minDate})>[];

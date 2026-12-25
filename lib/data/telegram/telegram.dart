@@ -8,11 +8,13 @@ import 'package:tdlib/td_raw.dart' as td;
 import 'package:gramix/data/telegram/covers.dart';
 import 'package:gramix/data/telegram/folders.dart';
 import 'package:gramix/data/telegram/playable.dart';
+import 'package:gramix/data/telegram/post.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
 
 export 'folders.dart';
+export 'post.dart';
 export 'request.dart';
 export 'search.dart';
 export 'song.dart';
@@ -131,6 +133,8 @@ abstract interface class TelegramClient {
   Future<List<int>> archivedChats();
 
   Future<Uri?> chatPhoto(int chatId);
+
+  Future<Post?> postOf(Song song);
 
   /// New, edited and deleted messages, from all chats.
   Stream<Json> get messageUpdates;
@@ -326,6 +330,38 @@ class Telegram implements TelegramClient {
       await loadChat(call, chatId);
       final chat = await call({'@type': 'getChat', 'chat_id': chatId});
       return Covers(call).download(chat['photo']?['big']?['id'] as int?);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, String>> _plainEmoji(List<String> ids) async {
+    if (ids.isEmpty) return const {};
+    try {
+      final found = await call({
+        '@type': 'getCustomEmojiStickers',
+        'custom_emoji_ids': ids,
+      }).timeout(const Duration(seconds: 3));
+      return {
+        for (final sticker in found['stickers'] as List)
+          if (sticker['full_type']?['custom_emoji_id'] case final id?)
+            '$id': sticker['emoji'] as String,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  @override
+  Future<Post?> postOf(Song song) async {
+    try {
+      await loadChat(call, song.chatId);
+      final post = await call({
+        '@type': 'getMessage',
+        'chat_id': song.chatId,
+        'message_id': song.messageId,
+      });
+      return postFrom(post, emoji: await _plainEmoji(customEmoji(post)));
     } catch (_) {
       return null;
     }
