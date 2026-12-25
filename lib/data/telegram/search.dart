@@ -195,6 +195,34 @@ Future<ChatAudioPage> profileSongs(
   );
 }
 
+/// Contacts who have music on their profile, as they are found.
+Stream<Chat> friendsWithSongs(
+  Invoke call, {
+  Duration gap = const Duration(milliseconds: 150),
+}) async* {
+  final contacts = await call({'@type': 'getContacts'});
+  for (final id in (contacts['user_ids'] as List).cast<int>()) {
+    Chat? friend;
+    try {
+      final info = await call({'@type': 'getUserFullInfo', 'user_id': id});
+      if (info['first_profile_audio'] != null) {
+        await call({
+          '@type': 'createPrivateChat',
+          'user_id': id,
+          'force': false,
+        }).then((_) {}, onError: (Object _) {});
+        friend = await _chat(call, id);
+      }
+    } on FloodWait {
+      return;
+    } catch (_) {
+      // Perhaps a deleted account.
+    }
+    if (friend != null) yield friend;
+    await Future<void>.delayed(gap);
+  }
+}
+
 Future<Joined> joinChat(Invoke call, int chat) async {
   final result = await call({'@type': 'joinChat', 'chat_id': chat});
   return switch (result['@type']) {

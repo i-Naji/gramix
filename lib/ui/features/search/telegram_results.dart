@@ -7,6 +7,7 @@ import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/features/find/found.dart';
+import 'package:gramix/ui/features/find/friends_page.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
@@ -119,6 +120,11 @@ class _TelegramResultsState extends ConsumerState<TelegramResults> {
                   GroupRow(
                     icon: Icons.person_outline_rounded,
                     title: 'Friends\' music',
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const FriendsPage(),
+                      ),
+                    ),
                   ),
                 ],
               ),

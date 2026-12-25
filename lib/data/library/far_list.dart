@@ -17,6 +17,12 @@ Future<List<Song>> farSongs(
       after,
       (from) => client.chatAudio(channel, from: from, newer: backwards),
     ),
+    SongList(:final profile?) => await _onProfile(
+      client,
+      profile,
+      after,
+      backwards: backwards,
+    ),
     _ => <Song>[],
   };
   if (!shuffled || songs.isEmpty) return songs;
@@ -60,4 +66,31 @@ Future<List<Song>> _next(
     if (songs.isNotEmpty || found.next == 0 || found.next == from) return songs;
     from = found.next;
   }
+}
+
+/// Songs on a profile have a position and no message id.
+Future<List<Song>> _onProfile(
+  TelegramClient client,
+  int user,
+  Song after, {
+  required bool backwards,
+}) async {
+  final all = <String, Song>{};
+  for (var from = 0; ;) {
+    final page = await profileSongs(client.call, user, offset: from);
+    final had = all.length;
+    for (final song in page.songs) {
+      all.putIfAbsent(song.key, () => song);
+    }
+    if (page.next == 0 || all.length == had) break;
+    from = page.next;
+  }
+  final songs = [...all.values];
+  final at = songs.indexWhere((song) => song.key == after.key);
+  final rest = !backwards
+      ? songs.skip(at + 1)
+      : at < 0
+      ? const <Song>[]
+      : songs.take(at).toList().reversed;
+  return rest.take(200).toList();
 }
