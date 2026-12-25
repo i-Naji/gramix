@@ -19,6 +19,9 @@ class Chat {
 /// Only posts in channels and supergroups have links.
 bool canLink(int chatId) => chatId < -1000000000000;
 
+/// Songs without a post have an id of 0 or below.
+bool hasLink(Song song) => song.messageId > 0 && canLink(song.chatId);
+
 /// Null for a secret chat. [me] is our own id, for Saved Messages.
 Chat? chatFrom(Json chat, {required int me}) {
   final id = chat['id'] as int;

@@ -17,6 +17,7 @@ import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/ui/features/find/far_page.dart';
+import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/theme.dart';
@@ -1080,5 +1081,624 @@ void main() {
     await wait(tester);
     expect(felt, ['HapticFeedbackType.lightImpact']);
     await leave(tester);
+  });
+
+  testWidgets('a chat keeps its speed', (tester) async {
+    await show(tester, songs: [song(1), song(2, chat: 2)]);
+    final box = ProviderScope.containerOf(tester.element(find.byType(Shell)));
+    double? saved(int chat) => savedSpeed(box.read(settingsProvider), chat);
+    audio.speedOf = (song) => saved(song.chatId);
+    await openChat(tester);
+    await tester.tap(find.text('Song 1').first);
+    await wait(tester);
+    await tester.tap(find.text('1×'));
+    await wait(tester);
+    await tester.tap(find.text('1.5×'));
+    await wait(tester);
+    await tester.tap(find.text('Remember for this chat'));
+    await wait(tester);
+    expect((saved(1), audio.usualSpeed), (1.5, 1));
+    await tester.tap(find.text('2×'));
+    await wait(tester);
+    expect((saved(1), audio.speed.value, audio.usualSpeed), (2, 2, 1));
+    await tester.tap(find.text('Remember for this chat'));
+    await wait(tester);
+    expect((saved(1), audio.speed.value, audio.usualSpeed), (null, 2, 2));
+    await leave(tester);
+  });
+
+  testWidgets('shuffle stays on when another song is tapped', (tester) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Shuffle'));
+    await wait(tester);
+    expect(audio.playQueue.value.shuffled, isTrue);
+    await tester.tap(find.text('Song 2').first);
+    await wait(tester);
+    expect(audio.mediaItem.value?.title, 'Song 2');
+    expect(audio.playQueue.value.shuffled, isTrue);
+    expect(queued().toSet(), hasLength(5));
+    await leave(tester);
+  });
+
+  testWidgets('the search field stays while the results scroll', (
+    tester,
+  ) async {
+    await show(tester, songs: [for (var i = 0; i < 80; i++) song(i)]);
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).hitTestable();
+    await tester.enterText(field, 'song');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Pill, 'Songs'));
+    await tester.pumpAndSettle();
+    final page = find.byType(CustomScrollView).hitTestable();
+    await tester.drag(page, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    double at() => Scrollable.of(
+      tester.element(find.byType(SongRow).hitTestable().first),
+    ).position.pixels;
+    final down = at();
+    expect(down, greaterThan(1000));
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    expect(at(), down);
+    final top = tester.getTopLeft(field);
+    await tester.enterText(field, 'song 71');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(at(), lessThan(100));
+    expect(find.text('Song 71').hitTestable(), findsWidgets);
+    expect(tester.getTopLeft(field), top);
+    await leave(tester);
+  });
+
+  testWidgets('a list can be searched from far down', (tester) async {
+    await show(tester, songs: [for (var i = 0; i < 80; i++) song(i)]);
+    await openChat(tester);
+    await tester.drag(
+      find.byType(CustomScrollView).hitTestable(),
+      const Offset(0, -2000),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search in this list').hitTestable());
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).hitTestable();
+    await tester.enterText(field, 'song 33');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('Song 33').hitTestable(), findsWidgets);
+    expect(field, findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('a second tap on a tab goes back to its top', (tester) async {
+    await show(tester, songs: [for (var i = 0; i < 80; i++) song(i)]);
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).hitTestable(), 'song');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Pill, 'Songs'));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byType(CustomScrollView).hitTestable(),
+      const Offset(0, -1500),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    final row = tester.element(find.byType(SongRow).hitTestable().first);
+    expect(Scrollable.of(row).position.pixels, 0);
+    await leave(tester);
+  });
+
+  testWidgets('the player grows out of the small one, with its cover', (
+    tester,
+  ) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    Finder cover(Type player) => find
+        .descendant(of: find.byType(player), matching: find.byType(SongArt))
+        .first;
+    final small = tester.getRect(cover(MiniPlayer));
+    bool hidden(Type player) =>
+        tester
+            .widget<Opacity>(
+              find
+                  .ancestor(of: cover(player), matching: find.byType(Opacity))
+                  .first,
+            )
+            .opacity ==
+        0;
+    await tester.tap(smallCover());
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final flying = find
+        .descendant(of: find.byType(PlayerLift), matching: find.byType(SongArt))
+        .last;
+    final box = tester.renderObject<RenderBox>(flying);
+    final now = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+    expect(now.width, greaterThan(small.width));
+    expect(now.top, lessThan(small.top));
+    expect((hidden(MiniPlayer), hidden(FullPlayer)), (true, true));
+    await wait(tester);
+    expect(tester.getTopLeft(find.byType(FullPlayer)), Offset.zero);
+    expect((hidden(MiniPlayer), hidden(FullPlayer)), (false, false));
+    final big = tester.getRect(cover(FullPlayer));
+    expect(now.width, lessThan(big.width));
+    await leave(tester);
+  });
+
+  testWidgets('what is in the small player goes up with it and fades', (
+    tester,
+  ) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    final from = tester.getTopLeft(find.byType(MiniPlayer));
+    final card = tester.getRect(find.byType(MiniFace));
+    final finger = await tester.startGesture(from + const Offset(90, 30));
+    await finger.moveBy(const Offset(0, -30));
+    await finger.moveBy(const Offset(0, -30));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      TickerMode.valuesOf(
+        tester.element(
+          find
+              .descendant(
+                of: find.byType(MiniPlayer),
+                matching: find.byType(MiniFace),
+              )
+              .first,
+        ),
+      ).enabled,
+      isFalse,
+    );
+    final copy = find.descendant(
+      of: find.byType(PlayerLift),
+      matching: find.byType(MiniFace),
+    );
+    final box = tester.renderObject<RenderBox>(copy);
+    final top = box.localToGlobal(Offset.zero).dy;
+    expect(top, lessThan(card.top - 20));
+    expect(top, closeTo(tester.getTopLeft(find.byType(FullPlayer)).dy, 1));
+    expect(box.size.height, closeTo(card.height, 1));
+    double seen(String text) => tester
+        .widget<FadeTransition>(
+          find
+              .ancestor(
+                of: find.descendant(of: copy, matching: find.text(text)),
+                matching: find.byType(FadeTransition),
+              )
+              .first,
+        )
+        .opacity
+        .value;
+    final title = seen('Song 4'), time = seen('0:00');
+    expect(title, greaterThan(time));
+    expect(
+      tester
+          .widget<Visibility>(
+            find.descendant(
+              of: find.byType(MiniPlayer),
+              matching: find.byType(Visibility),
+            ),
+          )
+          .visible,
+      isFalse,
+    );
+    await finger.moveBy(const Offset(0, -200));
+    await tester.pump();
+    expect(seen('Song 4'), 0);
+    await finger.moveBy(const Offset(0, 260));
+    await tester.pump(const Duration(seconds: 1));
+    await finger.up();
+    await wait(tester);
+    expect(copy, findsNothing);
+    expect(tester.getRect(find.byType(MiniFace)), card);
+    await leave(tester);
+  });
+
+  testWidgets('buttons that faded are not read out', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    int next() => find.semantics
+        .byPredicate((node) => node.tooltip == 'Next')
+        .evaluate()
+        .length;
+    expect(next(), 1);
+    final finger = await tester.startGesture(
+      tester.getTopLeft(find.byType(MiniPlayer)) + const Offset(90, 30),
+    );
+    await finger.moveBy(const Offset(0, -30));
+    await finger.moveBy(const Offset(0, -200));
+    await tester.pump();
+    await tester.pump();
+    expect(next(), 0);
+    await finger.moveBy(const Offset(0, 260));
+    await tester.pump(const Duration(seconds: 1));
+    await finger.up();
+    await wait(tester);
+    expect(find.byType(FullPlayer), findsNothing);
+    expect(next(), 1);
+    semantics.dispose();
+    await leave(tester);
+  });
+
+  testWidgets('the lower buttons are not read out once they faded', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    int speed() => find.semantics
+        .byPredicate((node) => node.label.startsWith('Speed'))
+        .evaluate()
+        .length;
+    expect(speed(), 1);
+    final player = tester.getRect(find.byType(MiniFace));
+    final finger = await tester.startGesture(
+      player.topLeft + const Offset(90, 30),
+    );
+    await finger.moveBy(const Offset(0, -30));
+    await finger.moveBy(Offset(0, -player.top * .13));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(PlayerLift), findsOneWidget);
+    expect(speed(), 0);
+    await finger.moveBy(Offset(0, player.top * .13));
+    await tester.pump(const Duration(seconds: 1));
+    await finger.up();
+    await wait(tester);
+    expect(speed(), 1);
+    semantics.dispose();
+    await leave(tester);
+  });
+
+  testWidgets('a song gets slow while a finger holds the player', (
+    tester,
+  ) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    final finger = await tester.startGesture(
+      tester.getTopLeft(find.byType(MiniPlayer)) + const Offset(90, 30),
+    );
+    await finger.moveBy(const Offset(0, -30));
+    await finger.moveBy(const Offset(0, -20));
+    await tester.pump();
+    await tester.pump();
+    Finder copy(String text) =>
+        find.descendant(of: find.byType(PlayerLift), matching: find.text(text));
+    expect(copy('Loading'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 9));
+    await tester.pump();
+    expect(copy('Slow connection'), findsOneWidget);
+    unawaited(audio.skipToNext());
+    await wait(tester);
+    expect(audio.mediaItem.value?.title, 'Song 3');
+    expect(copy('Loading'), findsOneWidget);
+    await finger.moveBy(const Offset(0, 80));
+    await tester.pump(const Duration(seconds: 1));
+    await finger.up();
+    await wait(tester);
+    await leave(tester);
+  });
+
+  testWidgets('a short player scrolls from its cover, too', (tester) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    tester.view.physicalSize = const Size(844, 390) * 2;
+    await wait(tester);
+    await tester.tap(smallCover());
+    await wait(tester);
+    final cover = find
+        .descendant(of: find.byType(FullPlayer), matching: find.byType(SongArt))
+        .first;
+    double top() => tester.getTopLeft(cover).dy;
+    final start = top();
+    await tester.drag(cover, const Offset(0, -90));
+    await wait(tester);
+    final up = top();
+    expect(up, lessThan(start - 50));
+    await tester.dragFrom(
+      tester.getRect(cover).bottomCenter - const Offset(0, 8),
+      const Offset(0, 40),
+    );
+    await wait(tester);
+    expect(find.byType(FullPlayer), findsOneWidget);
+    expect(top(), greaterThan(up + 10));
+    await tester.drag(cover, const Offset(0, -90));
+    await wait(tester);
+    final finger = await tester.startGesture(
+      tester.getRect(cover).bottomCenter - const Offset(0, 8),
+    );
+    for (var i = 1; i < 5; i++) {
+      await finger.moveBy(
+        Offset(0, i < 4 ? 12 : 200),
+        timeStamp: Duration(milliseconds: 10 * i),
+      );
+    }
+    await finger.up(timeStamp: const Duration(milliseconds: 42));
+    await wait(tester);
+    expect(find.byType(FullPlayer), findsOneWidget);
+    expect(top(), start);
+    await tester.drag(cover, const Offset(0, -40));
+    await wait(tester);
+    await tester.timedDragFrom(
+      tester.getRect(cover).bottomCenter - const Offset(0, 8),
+      const Offset(0, 330),
+      const Duration(milliseconds: 400),
+    );
+    await wait(tester);
+    expect(find.byType(FullPlayer), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('a cover that was scrolled away stays in the player', (
+    tester,
+  ) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    tester.view.physicalSize = const Size(844, 390) * 2;
+    await wait(tester);
+    await tester.tap(smallCover());
+    await wait(tester);
+    await tester.drag(
+      find.descendant(
+        of: find.byType(FullPlayer),
+        matching: find.byType(SingleChildScrollView),
+      ),
+      const Offset(0, -300),
+    );
+    await wait(tester);
+    await tester.binding.handlePopRoute();
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final flying = find
+        .descendant(of: find.byType(PlayerLift), matching: find.byType(SongArt))
+        .last;
+    Rect at(Finder what, [Rect? part]) {
+      final box = tester.renderObject<RenderBox>(what);
+      return MatrixUtils.transformRect(
+        box.getTransformTo(null),
+        part ?? Offset.zero & box.size,
+      );
+    }
+
+    final player = tester.getTopLeft(find.byType(FullPlayer)).dy;
+    expect(player, greaterThan(0));
+    expect(at(flying).top, lessThan(player));
+    final clip = find.ancestor(of: flying, matching: find.byType(ClipRect));
+    final inside = tester
+        .widget<ClipRect>(clip.first)
+        .clipper!
+        .getClip(tester.getSize(clip.first));
+    expect(at(clip.first, inside).top, closeTo(player, 1));
+    await wait(tester);
+    await leave(tester);
+  });
+
+  testWidgets('the clock is dark on light pages and light on pictures', (
+    tester,
+  ) async {
+    await show(tester, brightness: Brightness.light);
+    await tester.tap(tab('Library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All songs'));
+    await tester.pumpAndSettle();
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.dark);
+    await openChat(tester);
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.light);
+    await leave(tester);
+  });
+
+  testWidgets('the player follows the finger and can be let go', (
+    tester,
+  ) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    final from = tester.getTopLeft(find.byType(MiniPlayer));
+    final finger = await tester.startGesture(from + const Offset(90, 30));
+    await finger.moveBy(const Offset(0, -30));
+    await finger.moveBy(const Offset(0, -200));
+    await tester.pump();
+    final at = tester.getTopLeft(find.byType(FullPlayer)).dy;
+    await finger.moveBy(const Offset(0, -50));
+    await tester.pump();
+    expect(tester.getTopLeft(find.byType(FullPlayer)).dy, closeTo(at - 50, 1));
+    await finger.moveBy(const Offset(0, 200));
+    await tester.pump(const Duration(seconds: 1));
+    await finger.up();
+    await wait(tester);
+    expect(find.byType(FullPlayer), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('the artist in the player opens their songs', (tester) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.text('Song 4').first);
+    await wait(tester);
+    await tester.tap(smallCover());
+    await wait(tester);
+    await tester.tap(
+      find.descendant(of: find.byType(FullPlayer), matching: find.text('Raha')),
+    );
+    await wait(tester);
+    await wait(tester);
+    expect(
+      tester.widget<SongPage>(find.byType(SongPage).last).within.artist,
+      'Raha',
+    );
+    await leave(tester);
+  });
+
+  testWidgets('a folder shows its chats and all their songs', (tester) async {
+    await show(tester);
+    await library.save(
+      [song(50, chat: 2, title: 'Pine')],
+      chats: const [Chat(2, 'Friends', kind: ChatKind.group)],
+    );
+    await library.saveFolders([
+      (id: 7, name: 'Music', chats: [2]),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(tab('Chats'));
+    await tester.pumpAndSettle();
+    expect(find.text('Night Tapes'), findsOneWidget);
+    await tester.tap(find.text('Music'));
+    await tester.pumpAndSettle();
+    expect(find.text('Friends'), findsOneWidget);
+    expect(find.text('Night Tapes'), findsNothing);
+    await tester.tap(find.text('All songs'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pine'), findsWidgets);
+    expect(find.text('Song 1'), findsNothing);
+    await tester.pageBack();
+    await library.saveFolders([]);
+    await tester.pumpAndSettle();
+    expect(find.text('Night Tapes'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('songs of a playlist are dragged into place', (tester) async {
+    await show(tester);
+    final id = await library.addPlaylist('Focus');
+    for (final i in [1, 2, 3]) {
+      await library.addTo(id, song(i));
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(tab('Library'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Focus'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Focus'));
+    await tester.tap(find.text('Focus'));
+    await tester.pumpAndSettle();
+    await pick(tester, 'Change order');
+    final handles = find.byIcon(Icons.drag_handle_rounded);
+    final drag = await tester.startGesture(tester.getCenter(handles.first));
+    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 10; i++) {
+      await drag.moveBy(const Offset(0, 16));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await drag.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove from this playlist').first);
+    await tester.pumpAndSettle();
+    final now = await library.page(
+      within: Within(playlist: id),
+      order: SongOrder.mine,
+    );
+    expect([for (final song in now) song.messageId], [3, 1]);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    final back = await library.page(
+      within: Within(playlist: id),
+      order: SongOrder.mine,
+    );
+    expect([for (final song in back) song.messageId], [2, 3, 1]);
+    await leave(tester);
+  });
+
+  group('a chat with more songs than the phone keeps', () {
+    /// The phone has songs 141 to 200, and Telegram has all 200.
+    Future<void> part(WidgetTester tester) async {
+      await show(
+        tester,
+        fill: (library) async {
+          const chat = Chat(1, 'Night Tapes', kind: ChatKind.channel);
+          await library.save(const [], chats: const [chat]);
+          await library.save(
+            [for (var i = 141; i <= 200; i++) song(i)],
+            history: (chat: 1, from: 0, older: 141, total: 200),
+          );
+        },
+      );
+      client.history[1] = {
+        141: (
+          songs: [for (var i = 140; i > 40; i--) song(i)],
+          next: 41,
+          total: 200,
+        ),
+        41: (
+          songs: [for (var i = 40; i > 0; i--) song(i)],
+          next: 0,
+          total: 200,
+        ),
+      };
+    }
+
+    Future<void> down(WidgetTester tester, String title) async {
+      for (var i = 0; i < 60 && find.text(title).evaluate().isEmpty; i++) {
+        await tester.drag(
+          find.byType(SongRow).hitTestable().first,
+          const Offset(0, -500),
+        );
+        await wait(tester);
+      }
+    }
+
+    testWidgets('says how many Telegram has, and goes on with them', (
+      tester,
+    ) async {
+      await part(tester);
+      await openChat(tester);
+      expect(find.textContaining('200 songs'), findsOneWidget);
+      await down(tester, 'Song 1');
+      expect(find.text('Song 1'), findsOneWidget);
+      expect(client.log, contains('history 1 41'));
+      expect(find.bySemanticsLabel('Loading older songs'), findsNothing);
+      await leave(tester);
+    });
+
+    testWidgets('says when the older ones do not come, and asks again', (
+      tester,
+    ) async {
+      await part(tester);
+      final answer = client.history[1]![141]!;
+      client.history[1]![141] = const Problem('Telegram did not answer.');
+      await openChat(tester);
+      await down(tester, 'Try again');
+      expect(find.text('Try again'), findsOneWidget);
+      client.history[1]![141] = answer;
+      await tester.ensureVisible(find.text('Try again'));
+      await tester.tap(find.text('Try again'));
+      await wait(tester);
+      await down(tester, 'Song 140');
+      expect(find.text('Song 140'), findsOneWidget);
+      await leave(tester);
+    });
   });
 }
