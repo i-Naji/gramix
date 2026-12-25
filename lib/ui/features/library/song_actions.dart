@@ -23,6 +23,7 @@ import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/player/sleep_sheet.dart';
+import 'package:gramix/ui/features/post/reactions.dart';
 
 IconData kindIcon(ChatKind kind) => switch (kind) {
   ChatKind.channel => Icons.campaign_outlined,
@@ -353,6 +354,7 @@ class _Post extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (caption) ...[_Caption(song, post), const SizedBox(height: 10)],
+          if (facts) Reactions(song, post),
         ],
       ),
     );

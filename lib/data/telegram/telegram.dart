@@ -13,6 +13,7 @@ import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
 
+export 'actions.dart';
 export 'folders.dart';
 export 'post.dart';
 export 'request.dart';

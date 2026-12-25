@@ -17,6 +17,10 @@ Future<List<Song>> farSongs(
       after,
       (from) => client.chatAudio(channel, from: from, newer: backwards),
     ),
+    SongList(:final tag?) => await _next(
+      after,
+      (from) => taggedSongs(client.call, tag, from: from, newer: backwards),
+    ),
     SongList(:final profile?) => await _onProfile(
       client,
       profile,
