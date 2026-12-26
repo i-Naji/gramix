@@ -28,6 +28,7 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/sorting.dart';
+import 'package:gramix/ui/features/post/tags.dart';
 
 /// A long list of songs, such as a chat, an artist or a playlist.
 class SongPage extends ConsumerStatefulWidget {
@@ -365,6 +366,7 @@ class _SongPageState extends ConsumerState<SongPage> {
                         if (_pager.hasSongs || _query.text.isNotEmpty) ...[
                           _buttons(),
                           const SizedBox(height: 6),
+                          if (widget.chat?.kind == ChatKind.saved) const Tags(),
                         ],
                         if (widget.within.saved) const SaveStatus(),
                         if (note != null) Hint(note),

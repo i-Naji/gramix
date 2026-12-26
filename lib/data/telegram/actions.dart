@@ -12,6 +12,8 @@ typedef Comment = ({int id, Chat from, String text, int date, bool mine});
 /// [next] is where the older ones start, or 0.
 typedef CommentPage = ({List<Comment> comments, int next});
 
+typedef SavedTag = ({String emoji, String name, int count});
+
 Json _emoji(String emoji) => {'@type': 'reactionTypeEmoji', 'emoji': emoji};
 
 Json _post(Song song) => {'chat_id': song.chatId, 'message_id': song.messageId};
@@ -305,6 +307,22 @@ String _words(Json content) {
     'messageAnimatedEmoji' => content['emoji'] as String? ?? 'A sticker',
     _ => 'Something this app can\'t show',
   };
+}
+
+/// The tags on your saved messages, without custom emoji.
+Future<List<SavedTag>> savedTags(Invoke call) async {
+  final found = await call({
+    '@type': 'getSavedMessagesTags',
+    'saved_messages_topic_id': 0,
+  });
+  return [
+    for (final tag in found['tags'] as List)
+      if ((tag['tag']?['emoji'], tag['count']) case (
+        final String emoji,
+        final int count,
+      ) when count > 0)
+        (emoji: emoji, name: tag['label'] as String? ?? '', count: count),
+  ];
 }
 
 /// Telegram does this for Premium accounts only.
