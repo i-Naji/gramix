@@ -120,6 +120,8 @@ class FakeClient implements TelegramClient {
   Future<Uri?> chatPhoto(int chatId) async => null;
 
   Uri? link;
+  @override
+  Future<Uri?> linkTo(Song song) async => link;
 
   Post? post;
   @override

@@ -1,6 +1,18 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:gramix/data/telegram/links.dart';
 
 const _phone = MethodChannel('sh.naji.gramix/phone');
+
+/// Opens a link in Telegram, or in the browser. False if neither works.
+Future<bool> openLink(Uri link) async {
+  // Android opens t.me in the browser, so use tg:// first.
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    final app = appLink(link);
+    if (app != null && await _ask('open', '$app')) return true;
+  }
+  return _ask('open', '$link');
+}
 
 /// Leaves a folder out of iCloud backups.
 Future<bool> keepOutOfBackup(String folder) => _ask('noBackup', folder);

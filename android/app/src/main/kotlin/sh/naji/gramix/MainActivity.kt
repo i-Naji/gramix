@@ -20,6 +20,9 @@ class MainActivity : AudioServiceActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "sh.naji.gramix/phone")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "open" -> result.success(
+                        show(Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as String))),
+                    )
                     "musicFolder" -> musicFolder(call.arguments == true, result)
                     "musicChanged" -> {
                         MediaScannerConnection.scanFile(

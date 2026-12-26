@@ -11,6 +11,7 @@ import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
 import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/platform/phone.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/sleep_timer.dart';
 import 'package:gramix/ui/core/clock.dart';
@@ -117,6 +118,14 @@ Future<bool> playWithin(
 bool isShuffled(WidgetRef ref) =>
     ref.read(playbackProvider).playQueue.value.shuffled;
 
+Future<void> openPost(BuildContext context, WidgetRef ref, Song song) async {
+  final link = await ref.read(sessionProvider.notifier).client?.linkTo(song);
+  if (link != null && await openLink(link)) return;
+  if (context.mounted) {
+    say(context, 'This post can\'t be opened right now.', wrong: true);
+  }
+}
+
 class LikeButton extends ConsumerWidget {
   const LikeButton(this.song, {super.key, this.size = 24});
   final Song song;
@@ -162,6 +171,7 @@ Future<void> showSong(
       onChat: onChat,
       playing: playing,
       onSleep: () => unawaited(askSleep(context, ref.read(sleepTimerProvider))),
+      onView: () => unawaited(openPost(context, ref, song)),
     ),
   );
   if (!context.mounted || act == null) return;
@@ -175,12 +185,13 @@ class _SongSheet extends ConsumerWidget {
     this.onChat,
     this.playing = false,
     required this.onSleep,
+    required this.onView,
   });
   final bool playing;
   final Song song;
   final int? playlist;
   final ValueChanged<Chat>? onChat;
-  final VoidCallback onSleep;
+  final VoidCallback onSleep, onView;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -254,6 +265,15 @@ class _SongSheet extends ConsumerWidget {
               title: const Text('Sleep timer'),
               onTap: () => Navigator.pop(context, onSleep),
             ),
+            if (hasLink(song))
+              ListTile(
+                enabled: ref.watch(
+                  sessionProvider.select((s) => s.stage == SessionStage.ready),
+                ),
+                leading: const Icon(Icons.telegram),
+                title: const Text('View in chat'),
+                onTap: () => Navigator.pop(context, onView),
+              ),
           ],
           if (library != null && song.uniqueId.isNotEmpty) ...[
             ListTile(
@@ -428,7 +448,7 @@ class _CaptionState extends ConsumerState<_Caption> {
               yes: 'Open',
             )) {
           return;
-        } else if (mounted) {
+        } else if (!await openLink(part.link!) && mounted) {
           say(context, 'This link can\'t be opened.', wrong: true);
         }
       };
@@ -501,6 +521,12 @@ class _Copy extends ConsumerWidget {
               ],
             ),
           ),
+          if (hasLink(song))
+            IconButton(
+              tooltip: 'Open the post in Telegram',
+              onPressed: () => openPost(context, ref, song),
+              icon: const Icon(Icons.north_east_rounded),
+            ),
         ],
       ),
     ),

@@ -137,6 +137,8 @@ abstract interface class TelegramClient {
 
   Future<Post?> postOf(Song song);
 
+  Future<Uri?> linkTo(Song song);
+
   /// New, edited and deleted messages, from all chats.
   Stream<Json> get messageUpdates;
 
@@ -363,6 +365,22 @@ class Telegram implements TelegramClient {
         'message_id': song.messageId,
       });
       return postFrom(post, emoji: await _plainEmoji(customEmoji(post)));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<Uri?> linkTo(Song song) async {
+    if (!canLink(song.chatId)) return null;
+    try {
+      await loadChat(call, song.chatId);
+      final link = await call({
+        '@type': 'getMessageLink',
+        'chat_id': song.chatId,
+        'message_id': song.messageId,
+      });
+      return Uri.tryParse(link['link'] as String);
     } catch (_) {
       return null;
     }

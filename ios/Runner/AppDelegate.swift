@@ -17,6 +17,11 @@ import UIKit
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     ).setMethodCallHandler { call, result in
       switch call.method {
+      case "open":
+        guard let text = call.arguments as? String, let url = URL(string: text) else {
+          return result(false)
+        }
+        UIApplication.shared.open(url) { result($0) }
       case "noBackup":
         guard let path = call.arguments as? String else { return result(false) }
         var folder = URL(fileURLWithPath: path, isDirectory: true)
