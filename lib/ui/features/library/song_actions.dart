@@ -25,6 +25,7 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/player/sleep_sheet.dart';
 import 'package:gramix/ui/features/post/reactions.dart';
+import 'package:gramix/ui/features/post/send_sheet.dart';
 
 IconData kindIcon(ChatKind kind) => switch (kind) {
   ChatKind.channel => Icons.campaign_outlined,
@@ -170,6 +171,7 @@ Future<void> showSong(
       playlist: playlist,
       onChat: onChat,
       playing: playing,
+      onSend: () => unawaited(sendTo(context, ref, song)),
       onSleep: () => unawaited(askSleep(context, ref.read(sleepTimerProvider))),
       onView: () => unawaited(openPost(context, ref, song)),
     ),
@@ -184,6 +186,7 @@ class _SongSheet extends ConsumerWidget {
     this.playlist,
     this.onChat,
     this.playing = false,
+    required this.onSend,
     required this.onSleep,
     required this.onView,
   });
@@ -191,7 +194,7 @@ class _SongSheet extends ConsumerWidget {
   final Song song;
   final int? playlist;
   final ValueChanged<Chat>? onChat;
-  final VoidCallback onSleep, onView;
+  final VoidCallback onSend, onSleep, onView;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -275,6 +278,13 @@ class _SongSheet extends ConsumerWidget {
                 onTap: () => Navigator.pop(context, onView),
               ),
           ],
+          if (ref.watch(askProvider) != null &&
+              (song.messageId > 0 || song.remoteId.isNotEmpty))
+            ListTile(
+              leading: const Icon(Icons.send_outlined),
+              title: const Text('Send to a chat'),
+              onTap: () => Navigator.pop(context, onSend),
+            ),
           if (library != null && song.uniqueId.isNotEmpty) ...[
             ListTile(
               leading: const Icon(Icons.add_rounded),
