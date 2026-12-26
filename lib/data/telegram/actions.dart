@@ -7,6 +7,11 @@ import 'package:gramix/data/telegram/song.dart';
 /// The emoji you can react with, or the [problem] that stops you.
 typedef ReactionChoices = ({List<String> emoji, bool tags, String? problem});
 
+typedef Comment = ({int id, Chat from, String text, int date, bool mine});
+
+/// [next] is where the older ones start, or 0.
+typedef CommentPage = ({List<Comment> comments, int next});
+
 Json _emoji(String emoji) => {'@type': 'reactionTypeEmoji', 'emoji': emoji};
 
 Json _post(Song song) => {'chat_id': song.chatId, 'message_id': song.messageId};
@@ -200,6 +205,106 @@ Future<List<Chat>> placesToSend(Invoke call, {String query = ''}) async {
   }
 
   return [...(await Future.wait(ids.map(place))).nonNulls];
+}
+
+Future<({int chat, int id, Set<int> start})> _thread(
+  Invoke call,
+  Song song,
+) async {
+  await loadPost(call, song);
+  final thread = await call({'@type': 'getMessageThread', ..._post(song)});
+  return (
+    chat: thread['chat_id'] as int,
+    id: thread['message_thread_id'] as int,
+    start: {for (final m in thread['messages'] as List) m['id'] as int},
+  );
+}
+
+/// The comments under a post, newest first.
+Future<CommentPage> comments(Invoke call, Song song, {int from = 0}) async {
+  final thread = await _thread(call, song);
+  final page = await call({
+    '@type': 'getMessageThreadHistory',
+    ..._post(song),
+    'from_message_id': from,
+    'offset': 0,
+    'limit': 50,
+  });
+  final messages = [
+    for (final message in (page['messages'] as List).nonNulls.cast<Json>())
+      // The page starts with the last message of the page before.
+      if (message['id'] != from) message,
+  ];
+  return (
+    comments: await Future.wait([
+      for (final message in messages)
+        // The group has a copy of the post on top.
+        if (!thread.start.contains(message['id'])) _comment(call, message),
+    ]),
+    next: messages.isEmpty ? 0 : messages.last['id'] as int,
+  );
+}
+
+Future<({Sent sent, Comment comment})> writeComment(
+  Invoke call,
+  Song song,
+  String text,
+) async {
+  final thread = await _thread(call, song);
+  final sent = await call({
+    '@type': 'sendMessage',
+    'chat_id': thread.chat,
+    'topic_id': {'@type': 'messageTopicThread', 'message_thread_id': thread.id},
+    'input_message_content': {
+      '@type': 'inputMessageText',
+      'text': {
+        '@type': 'formattedText',
+        'text': text.trim(),
+        'entities': <Json>[],
+      },
+      'clear_draft': false,
+    },
+  });
+  return (
+    sent: (chat: thread.chat, id: sent['id'] as int),
+    comment: await _comment(call, sent),
+  );
+}
+
+Future<Comment> _comment(Invoke call, Json message) async => (
+  id: message['id'] as int,
+  from: await _sender(call, message['sender_id'] as Json),
+  text: _words(message['content'] as Json),
+  date: message['date'] as int? ?? 0,
+  mine: message['is_outgoing'] == true,
+);
+
+Future<Chat> _sender(Invoke call, Json sender) async {
+  final id = (sender['user_id'] ?? sender['chat_id']) as int;
+  try {
+    if (sender['@type'] == 'messageSenderUser') {
+      return personFrom(await call({'@type': 'getUser', 'user_id': id}));
+    }
+    final chat = await call({'@type': 'getChat', 'chat_id': id});
+    return chatFrom(chat, me: 0) ?? Chat(id, '');
+  } catch (_) {
+    // A comment without a name is better than none.
+    return Chat(id, '');
+  }
+}
+
+String _words(Json content) {
+  final text = (content['text'] ?? content['caption'])?['text'] as String?;
+  if (text != null && text.trim().isNotEmpty) return text.trim();
+  return switch (content['@type']) {
+    'messagePhoto' => 'A photo',
+    'messageVideo' || 'messageVideoNote' || 'messageAnimation' => 'A video',
+    'messageVoiceNote' => 'A voice message',
+    'messageAudio' => 'A song',
+    'messageSticker' => content['sticker']?['emoji'] as String? ?? 'A sticker',
+    'messageAnimatedEmoji' => content['emoji'] as String? ?? 'A sticker',
+    _ => 'Something this app can\'t show',
+  };
 }
 
 /// Telegram does this for Premium accounts only.

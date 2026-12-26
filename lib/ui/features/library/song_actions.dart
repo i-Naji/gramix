@@ -24,6 +24,7 @@ import 'package:gramix/ui/features/find/found.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/player/sleep_sheet.dart';
+import 'package:gramix/ui/features/post/comments_page.dart';
 import 'package:gramix/ui/features/post/reactions.dart';
 import 'package:gramix/ui/features/post/send_sheet.dart';
 
@@ -385,6 +386,22 @@ class _Post extends ConsumerWidget {
         children: [
           if (caption) ...[_Caption(song, post), const SizedBox(height: 10)],
           if (facts) Reactions(song, post),
+          if (comments)
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                padding: EdgeInsets.zero,
+              ),
+              onPressed: () => Navigator.of(context, rootNavigator: true).push(
+                MaterialPageRoute<void>(builder: (_) => CommentsPage(song)),
+              ),
+              icon: const Icon(Icons.mode_comment_outlined, size: 18),
+              label: Text(switch (post.comments) {
+                0 => 'Write a comment',
+                1 => '1 comment',
+                final many => '${shortCount(many)} comments',
+              }),
+            ),
         ],
       ),
     );
