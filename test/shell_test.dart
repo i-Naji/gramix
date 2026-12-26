@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/ui/core/logo.dart';
 import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
@@ -18,6 +19,8 @@ import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/ui/features/find/far_page.dart';
 import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/features/settings/proxy_page.dart';
+import 'package:gramix/ui/app.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/theme.dart';
@@ -26,8 +29,10 @@ import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/player/full_player.dart';
 import 'package:gramix/ui/features/player/mini_player.dart';
 import 'package:gramix/ui/features/player/player_lift.dart';
+import 'package:gramix/ui/features/player/queue_page.dart';
 import 'package:gramix/ui/features/player/speed_sheet.dart';
 import 'package:gramix/ui/features/library/artists_page.dart';
+import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
 
@@ -47,6 +52,9 @@ class ReadySession extends SessionController {
   @override
   bool held = false;
   void change(SessionState Function(SessionState) to) => state = to(state);
+  int replaced = 0, backups = 0;
+  Completer<void>? sending;
+  Object? wrong;
 
   bool out = false;
   @override
@@ -63,6 +71,10 @@ class _FixedSync extends LibrarySync {
   _FixedSync(super.library, this.status) : super(busy: () => false);
   @override
   final ValueNotifier<IndexStatus> status;
+}
+
+class _BrokenLibrary extends Library {
+  _BrokenLibrary(super.db);
 }
 
 class _SlowLibrary extends Library {
@@ -1700,5 +1712,438 @@ void main() {
       expect(find.text('Song 140'), findsOneWidget);
       await leave(tester);
     });
+
+    testWidgets('says that another order is only of those on the phone', (
+      tester,
+    ) async {
+      await part(tester);
+      await openChat(tester);
+      await pick(tester, 'Sort by');
+      await tester.tap(find.text('Most viewed'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Only the 60 songs on this phone are sorted'),
+        findsOneWidget,
+      );
+      await leave(tester);
+    });
+  });
+
+  testWidgets('a small chat has no switch to keep it all', (tester) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.byTooltip('More').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(find.text('Download all'), findsOneWidget);
+    expect(find.text('Keep all songs in the list'), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('a list is sorted from its menu', (tester) async {
+    await show(
+      tester,
+      songs: [
+        song(1, title: 'Bloom', fame: (views: 9, reactions: 0, emoji: '')),
+        song(2, title: 'Afterglow'),
+      ],
+    );
+    double y(String title) => tester.getTopLeft(find.text(title).last).dy;
+    await tester.tap(tab('Library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All songs'));
+    await tester.pumpAndSettle();
+    expect(y('Afterglow'), lessThan(y('Bloom')));
+    await pick(tester, 'Sort by');
+    await tester.tap(find.text('Most viewed'));
+    await tester.pumpAndSettle();
+    expect(y('Bloom'), lessThan(y('Afterglow')));
+    await tester.tap(find.byTooltip('More').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(find.text('Most viewed'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('a song shows its views and reactions', (tester) async {
+    await show(
+      tester,
+      songs: [song(1, fame: (views: 12400, reactions: 412, emoji: '🔥'))],
+      text: 1.6,
+      size: const Size(320, 568),
+    );
+    expect(find.text('12.4K'), findsWidgets);
+    expect(find.text('🔥 412'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await leave(tester);
+  });
+
+  double titleOf(WidgetTester tester, String name) => tester
+      .widget<AnimatedOpacity>(
+        find.ancestor(
+          of: name == 'Home' ? find.byType(GramixName) : find.text(name).first,
+          matching: find.byType(AnimatedOpacity),
+        ),
+      )
+      .opacity;
+
+  testWidgets('the title of a tab gives way to the connection', (tester) async {
+    await show(tester);
+    const words = [
+      'Connecting…',
+      'Connecting to proxy…',
+      'Updating…',
+      'Waiting for network…',
+    ];
+    for (final (connection, text) in const [
+      ('connectionStateConnecting', 'Connecting…'),
+      ('connectionStateConnectingToProxy', 'Connecting to proxy…'),
+      ('connectionStateUpdating', 'Updating…'),
+      ('connectionStateWaitingForNetwork', 'Waiting for network…'),
+      ('connectionStateReady', null),
+    ]) {
+      session.change((s) => s.copyWith(connection: connection));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      for (final name in ['Home', 'Chats', 'Search', 'Library']) {
+        await tester.tap(tab(name));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        for (final word in words) {
+          expect(
+            find.text(word),
+            word == text ? findsOneWidget : findsNothing,
+            reason: '$word on $name, $connection',
+          );
+        }
+        expect(titleOf(tester, name), text == null ? 1 : 0, reason: name);
+      }
+    }
+    await leave(tester);
+  });
+
+  testWidgets('a short break leaves the title alone', (tester) async {
+    await show(tester);
+    session.change((s) => s.copyWith(connection: 'connectionStateConnecting'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    session.change((s) => s.copyWith(connection: 'connectionStateReady'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Connecting…'), findsNothing);
+    expect(titleOf(tester, 'Home'), 1);
+    await leave(tester);
+  });
+
+  testWidgets('one break after another is a long one', (tester) async {
+    await show(tester);
+    for (final name in ['Connecting', 'Updating', 'Connecting']) {
+      session.change((s) => s.copyWith(connection: 'connectionState$name'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Connecting…'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('a word that is leaving can not be tapped or a title read out', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await show(tester);
+    session.change((s) => s.copyWith(connection: 'connectionStateConnecting'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.semantics.byLabel('Gramix'), findsNothing);
+    final at = tester.getCenter(find.text('Connecting…'));
+    session.change((s) => s.copyWith(connection: 'connectionStateReady'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tapAt(at);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProxyPage), findsNothing);
+    expect(find.semantics.byLabel('Gramix'), findsOne);
+    semantics.dispose();
+    await leave(tester);
+  });
+
+  testWidgets('a tap on the title while it connects opens the connection', (
+    tester,
+  ) async {
+    await show(tester);
+    session.change((s) => s.copyWith(connection: 'connectionStateConnecting'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Connecting…'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ProxyPage), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('captions and comments are off until they are turned on', (
+    tester,
+  ) async {
+    const channel = -1000000000005;
+    await show(tester, songs: [song(1, chat: channel)]);
+    client.post = (
+      parts: [
+        (text: 'Best part at ', link: null, at: null),
+        (text: '1:05', link: null, at: const Duration(seconds: 65)),
+      ],
+      views: 12400,
+      comments: 38,
+      open: true,
+      reactions: [(emoji: '🔥', count: 7, mine: false, plain: true)],
+    );
+    await library.save(const [], chats: const [Chat(channel, 'Tapes')]);
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    Future<void> open() async {
+      await tester.tap(tab('Chats'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tapes').last);
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Song 1'));
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    expect(find.text('12.4K'), findsOneWidget);
+    expect(find.text('🔥 7'), findsOneWidget);
+    expect(find.textContaining('Best part'), findsNothing);
+    expect(find.text('38 comments'), findsNothing);
+    Navigator.of(tester.element(find.text('12.4K'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(tab('Library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Look'));
+    await tester.tap(find.text('Look'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Captions and comments'));
+    await tester.pumpAndSettle();
+    await tester.tap(tab('Chats'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Song 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('38 comments'), findsOneWidget);
+    await tester.tapOnText(find.textRange.ofSubstring('1:05'));
+    await wait(tester);
+    expect(audio.mediaItem.value?.title, 'Song 1');
+    expect(audio.position.inSeconds, 65);
+    await leave(tester);
+  });
+
+  testWidgets('another account sees nothing of the one before', (tester) async {
+    await show(tester);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(Shell)));
+    expect(scope.read(chatsProvider).value, isNotEmpty);
+    final other = Library(LibraryDb(NativeDatabase.memory()));
+    session.change(
+      (s) => SessionState(
+        stage: SessionStage.ready,
+        library: LibrarySync(other, busy: () => false, downloads: downloads),
+      ),
+    );
+    expect(scope.read(chatsProvider).value, isNull);
+    expect(scope.read(recentProvider).value, isNull);
+    await tester.pumpAndSettle();
+    expect(scope.read(chatsProvider).value, isEmpty);
+    await leave(tester);
+    await other.close();
+  });
+
+  testWidgets('no sheet stays over the login page', (tester) async {
+    await show(tester, home: const Home());
+    await openChat(tester);
+    await tester.longPress(find.text('Song 3'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to playlist'), findsOneWidget);
+    session.change((_) => const SessionState(stage: SessionStage.signedOut));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to playlist'), findsNothing);
+    expect(find.byTooltip('Try the player offline'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('play takes only what the search found', (tester) async {
+    await show(tester);
+    await openChat(tester);
+    await tester.tap(find.byTooltip('Search in this list'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Song 3');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play'));
+    await wait(tester);
+    expect(queued(), ['Song 3']);
+    await leave(tester);
+  });
+
+  Future<void> openSettings(WidgetTester tester) async {
+    await tester.tap(tab('Library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings').last);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a sign out can back up first', (tester) async {
+    await show(tester);
+    await openSettings(tester);
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Back up and sign out'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.runAsync(() => library.like(song(1), true));
+    await tester.pumpAndSettle();
+    session.wrong = const Problem('No room.');
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Back up and sign out'));
+    await wait(tester);
+    expect((session.backups, session.out), (0, false));
+    expect(find.text('No room.'), findsOneWidget);
+    session.wrong = null;
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Back up and sign out'));
+    await wait(tester);
+    expect((session.backups, session.out), (1, true));
+    await leave(tester);
+  });
+
+  testWidgets('nothing can be liked while a sign out backs up', (tester) async {
+    await show(tester);
+    await tester.runAsync(() => library.like(song(1), true));
+    await openSettings(tester);
+    session.sending = Completer();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Back up and sign out'));
+    await wait(tester);
+    expect(find.text('Sending your backup'), findsOneWidget);
+    await tester.tapAt(const Offset(20, 100));
+    await wait(tester);
+    await tester.tap(find.text('Cancel'));
+    await wait(tester);
+    expect(find.text('Sending your backup'), findsNothing);
+    session.sending!.complete();
+    await wait(tester);
+    expect((session.backups, session.out), (1, false));
+    expect(find.text('Sign out'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('a damaged library can still be signed out', (tester) async {
+    await show(tester);
+    final broken = _BrokenLibrary(LibraryDb(NativeDatabase.memory()));
+    session.change(
+      (s) => SessionState(
+        stage: SessionStage.ready,
+        connection: 'connectionStateReady',
+        library: LibrarySync(broken, busy: () => false, downloads: downloads),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openSettings(tester);
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out').last);
+    await wait(tester);
+    expect(session.out, isTrue);
+    await leave(tester);
+    await broken.close();
+  });
+
+  Future<void> openConnection(WidgetTester tester) async {
+    await tester.tap(tab('Library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connection'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the connection page tells an open account from a connection', (
+    tester,
+  ) async {
+    await show(tester);
+    session.change(
+      (s) => s.copyWith(connection: 'connectionStateWaitingForNetwork'),
+    );
+    await openConnection(tester);
+    expect(find.text('Connected'), findsNothing);
+    expect(find.text('Offline'), findsOneWidget);
+    session.change((s) => s.copyWith(connection: 'connectionStateReady'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connected'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('connecting without the proxy that was removed asks first', (
+    tester,
+  ) async {
+    await show(tester);
+    session
+      ..held = true
+      ..change((s) => s.copyWith(stage: SessionStage.offline));
+    await openConnection(tester);
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connect without a proxy?'), findsOneWidget);
+    await leave(tester);
+  });
+
+  Future<void> openQueue(WidgetTester tester) async {
+    await show(tester);
+    await tester.runAsync(() async {
+      unawaited(
+        audio.playAll([
+          for (var i = 0; i < 4; i++) playable(() => client, song(i)),
+        ]),
+      );
+      await pumpEventQueue();
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playbackProvider.overrideWithValue(audio),
+          sessionProvider.overrideWith(
+            () => ReadySession(
+              client,
+              LibrarySync(library, busy: () => false, downloads: downloads),
+            ),
+          ),
+        ],
+        child: MaterialApp(theme: gramixTheme(), home: QueuePage(audio)),
+      ),
+    );
+    await wait(tester);
+  }
+
+  testWidgets('the queue can be cleared and jumped through', (tester) async {
+    await openQueue(tester);
+    expect(find.text('Song 3'), findsOneWidget);
+    await tester.drag(find.text('Song 1'), const Offset(-500, 0));
+    await wait(tester);
+    await wait(tester);
+    expect(queued(), ['Song 0', 'Song 2', 'Song 3']);
+    await tester.tap(find.text('Clear'));
+    await wait(tester);
+    expect(queued(), ['Song 0']);
+    expect(find.text('Nothing up next'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await wait(tester);
+    expect(queued(), ['Song 0', 'Song 2', 'Song 3']);
+    await tester.drag(find.text('Song 2'), const Offset(-500, 0));
+    await wait(tester);
+    await wait(tester);
+    expect(find.text('Undo'), findsOneWidget);
+    await audio.playNext(session.playableFrom(song(4)));
+    await wait(tester);
+    expect(find.text('Undo'), findsNothing);
+    await leave(tester);
   });
 }
