@@ -17,7 +17,7 @@ dependencies:
   flutter_secure_storage: ">=10.0.0 <12.0.0"
   just_audio: 0.10.6
   path_provider: ^2.1.5
-  tdlib: 1.8.71+1
+  tdlib: 1.8.72
   qr_flutter: ^4.1.0
   country_picker: ^2.0.28
   image_picker: ^1.2.4
