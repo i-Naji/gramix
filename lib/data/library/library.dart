@@ -308,6 +308,31 @@ class Library {
     return min(0, (await find.getSingle()).read(lowest) ?? 0) - 1;
   }
 
+  Stream<Fame> fame(Song song) =>
+      (db.select(db.songs)..where(
+            (s) =>
+                s.chat.equals(song.chatId) &
+                s.message.equals(song.messageId) &
+                (song.messageId > 0
+                    ? const Constant(true)
+                    : s.uniqueId.equals(song.uniqueId)),
+          ))
+          .watchSingleOrNull()
+          .map((row) => row == null ? song.fame : _song(row).fame)
+          .distinct();
+
+  /// Updates the views and reactions of a post.
+  Future<void> setFame(int chatId, int messageId, Fame fame) =>
+      (db.update(db.songs)
+            ..where((s) => s.chat.equals(chatId) & s.message.equals(messageId)))
+          .write(
+            SongsCompanion(
+              views: Value(fame.views),
+              reactions: Value(fame.reactions),
+              emoji: Value(fame.emoji),
+            ),
+          );
+
   Future<void> remove(int chatId, List<int> messageIds) => db.transaction(
     () async {
       messageIds = [

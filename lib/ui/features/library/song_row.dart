@@ -6,6 +6,7 @@ import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/press.dart';
+import 'package:gramix/ui/features/library/fame_mark.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
@@ -93,7 +94,10 @@ class SongRow extends ConsumerWidget {
                         const SizedBox(width: 10),
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 116),
-                          child: FittedBox(fit: BoxFit.scaleDown),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: FameMark(song.fame),
+                          ),
                         ),
                       ],
                     ],

@@ -754,6 +754,14 @@ void main() {
       ], unorderedEquals(['Old', 'New']));
     });
 
+    test('does not show the numbers of another song', () async {
+      const seen = (views: 7, reactions: 1, emoji: '');
+      final other = song(-1, unique: 'a');
+      await library.save([song(-1, unique: 'b', fame: seen)]);
+      expect(await library.fame(other).first, noFame);
+      expect(await library.fame(song(-1, unique: 'b')).first, seen);
+    });
+
     test('has a key of its own on a profile', () {
       final a = song(-1, chat: 5, unique: 'a'),
           b = song(-1, chat: 5, unique: 'b');
@@ -815,6 +823,24 @@ void main() {
     await library.unsave(files);
     expect(await library.saves().first, isEmpty);
     expect(await library.page(), hasLength(1));
+  });
+
+  test('the chats are only sent again when they look different', () async {
+    await library.save(
+      [song(1, date: 10), song(2, date: 20)],
+      chats: const [Chat(1, 'Night Tapes')],
+    );
+    var sent = 0;
+    final sub = library.chats().listen((_) => sent++);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(sent, 1);
+    await library.setFame(1, 1, (views: 5, reactions: 0, emoji: ''));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(sent, 1);
+    await library.setFame(1, 2, (views: 5, reactions: 0, emoji: ''));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(sent, 2);
+    await sub.cancel();
   });
 
   test('many changes at once reach the screen together', () async {

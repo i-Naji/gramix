@@ -53,12 +53,19 @@ class LiveUpdates {
         '@type': 'updateMessageInteractionInfo',
         'chat_id': final int chat,
         'message_id': final int id,
+        'interaction_info': final info,
       }:
+        await library.setFame(chat, id, fameFrom(info));
       case {
         '@type': 'updateMessageContent',
         'chat_id': final int chat,
         'message_id': final int id,
+        'new_content': final Json content,
       }:
+        if (content['@type'] != 'messageAudio') {
+          await library.remove(chat, [id]);
+          return;
+        }
         await _add(
           await client.call({
             '@type': 'getMessage',

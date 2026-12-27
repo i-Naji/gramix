@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/player/full_player.dart';
 import 'package:gramix/ui/features/player/wave_bar.dart';
 
@@ -19,7 +20,12 @@ void main() {
   late Playback audio;
   late Shelf shelf;
 
-  Future<void> show(WidgetTester tester, String names, {int at = 0}) async {
+  Future<void> show(
+    WidgetTester tester,
+    String names, {
+    int at = 0,
+    Fame fame = noFame,
+  }) async {
     tester.view.physicalSize = const Size(640, 1136);
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);
@@ -31,6 +37,7 @@ void main() {
         overrides: [
           playbackProvider.overrideWithValue(audio),
           sessionProvider.overrideWith(_Out.new),
+          fameProvider.overrideWith((_, _) => Stream.value(fame)),
         ],
         child: MaterialApp(
           home: FullPlayer(
@@ -334,6 +341,29 @@ void main() {
     final data = node.getSemanticsData();
     expect(data.hasAction(SemanticsAction.increase), isTrue);
     expect(data.hasAction(SemanticsAction.tap), isFalse);
+  });
+
+  testWidgets('large text cuts no time and no artist off', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await show(
+      tester,
+      'A',
+      fame: (views: 376000, reactions: 87100, emoji: '👍'),
+    );
+    await tester.runAsync(() => audio.setSpeed(1.25));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    for (final text in ['0:00', '3:20', 'Artist']) {
+      final box = tester.renderObject<RenderParagraph>(
+        find.descendant(of: find.text(text), matching: find.byType(RichText)),
+      );
+      expect(
+        box.size.width,
+        greaterThanOrEqualTo(box.getMaxIntrinsicWidth(double.infinity)),
+        reason: text,
+      );
+    }
   });
 
   test('a song always has the same wave', () {

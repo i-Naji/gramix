@@ -168,6 +168,11 @@ final postProvider = FutureProvider.autoDispose.family<Post?, Song>((
   return ref.read(sessionProvider.notifier).client?.postOf(song);
 });
 
+final fameProvider = StreamProvider.autoDispose.family<Fame, Song>(
+  (ref, song) =>
+      ref.watch(libraryProvider)?.fame(song) ?? Stream.value(song.fame),
+);
+
 /// The current song, playing or not.
 final currentSongProvider = StreamProvider<Song?>((ref) {
   final audio = ref.watch(playbackProvider);

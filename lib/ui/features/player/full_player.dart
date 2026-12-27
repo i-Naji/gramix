@@ -14,6 +14,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/press.dart';
 import 'package:gramix/ui/core/theme.dart';
+import 'package:gramix/ui/features/library/fame_mark.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
@@ -152,7 +153,10 @@ class FullPlayer extends StatelessWidget {
                                   ),
                                   if (hasLargeText(context)) ...[
                                     _Artist(song.artist, onArtist),
-                                    FittedBox(fit: BoxFit.scaleDown),
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: _Fame(song),
+                                    ),
                                   ] else
                                     Row(
                                       children: [
@@ -160,6 +164,7 @@ class FullPlayer extends StatelessWidget {
                                           child: _Artist(song.artist, onArtist),
                                         ),
                                         const SizedBox(width: 14),
+                                        _Fame(song),
                                       ],
                                     ),
                                 ],
@@ -454,6 +459,15 @@ class _Tools extends ConsumerWidget {
       },
     ),
   );
+}
+
+class _Fame extends ConsumerWidget {
+  const _Fame(this.song);
+  final Song song;
+  // The queue can have older numbers than the library.
+  @override
+  Widget build(BuildContext context, WidgetRef ref) =>
+      FameMark(ref.watch(fameProvider(song)).value ?? song.fame, size: 14);
 }
 
 class _Below extends StatelessWidget {
