@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/library.dart';
@@ -194,5 +197,176 @@ void main() {
     expect(at, 0);
     expect(queue, hasLength(150));
     expect({for (final song in queue) song.key}, hasLength(150));
+  });
+
+  group('a chat with older songs on Telegram', () {
+    final asked = <String>[];
+    late Map<(String, int), Object> answers;
+    late bool online;
+    setUp(() async {
+      asked.clear();
+      online = true;
+      answers = {};
+      library = Library(library.db, perChat: 150);
+      await library.save(
+        [for (var i = 1; i <= 300; i++) song(i)],
+        chats: const [Chat(1, 'Big')],
+        whole: true,
+      );
+      await library.like(song(20), true);
+      await library.trim();
+    });
+    ChatAudioPage page(int from, int to, {int next = 0}) => (
+      songs: [for (var i = from; i >= to; i--) song(i)],
+      next: next,
+      total: 300,
+    );
+    Future<SongPager> chat({String query = '', SongOrder? order}) async {
+      final it = SongPager(
+        library,
+        within: const Within(chat: 1),
+        canMove: () => true,
+        calm: Duration.zero,
+        pause: Duration.zero,
+        query: query,
+        order: order,
+        ask: () => !online
+            ? null
+            : (from, query) async {
+                asked.add('$query$from');
+                final answer = answers[(query, from)]!;
+                return answer is ChatAudioPage ? answer : throw answer;
+              },
+      );
+      addTearDown(it.dispose);
+      await pumpEventQueue();
+      return it;
+    }
+
+    List<int> ids(SongPager it) => [for (final s in it.songs) s.messageId];
+
+    test('goes on with them after its own', () async {
+      answers = {('', 151): page(151, 60, next: 60), ('', 60): page(59, 1)};
+      final it = await chat();
+      expect((it.isPart, it.depth?.total), (true, 300));
+      await it.more();
+      expect(ids(it), [for (var i = 300; i > 150; i--) i]);
+      expect(asked, isEmpty);
+      await Future.wait([it.more(), it.more()]);
+      expect(ids(it).last, 60);
+      expect(it.goesFar, isTrue);
+      await it.more();
+      await it.more();
+      expect(ids(it), [for (var i = 300; i > 0; i--) i]);
+      expect(it.goesFar, isFalse);
+      expect(asked, ['151', '60']);
+    });
+
+    test('says when they can not be loaded, and asks again', () async {
+      online = false;
+      final it = await chat();
+      await it.more();
+      await it.more();
+      expect(it.problem, isA<NoConnection>());
+      await it.more();
+      expect(it.songs, hasLength(150));
+      online = true;
+      answers = {('', 151): page(150, 1)};
+      await it.retry();
+      expect(it.problem, isNull);
+      expect(it.songs, hasLength(300));
+    });
+
+    test('a search asks Telegram for what the phone does not have', () async {
+      answers = {
+        ('song 20', 0): page(209, 200, next: 200),
+        ('song 20', 200): page(20, 20, next: 20),
+        ('song 20', 20): page(2, 2),
+      };
+      final it = await chat(query: 'song 20');
+      expect(ids(it), [220, for (var i = 209; i >= 200; i--) i, 20, 2]);
+      expect(asked, ['song 200', 'song 20200', 'song 2020']);
+    });
+
+    test('a search in Telegram outlives changes of the library', () async {
+      final answer = Completer<ChatAudioPage>();
+      var questions = 0;
+      final it = SongPager(
+        library,
+        within: const Within(chat: 1),
+        canMove: () => true,
+        calm: Duration.zero,
+        pause: Duration.zero,
+        query: 'far',
+        ask: () => (from, query) {
+          questions++;
+          return answer.future;
+        },
+      );
+      addTearDown(it.dispose);
+      await pumpEventQueue();
+      for (var i = 0; i < 3; i++) {
+        await library.save([song(900 + i, chat: 2)], chats: [Chat(2, 'Other')]);
+        await pumpEventQueue();
+      }
+      answer.complete(page(9, 7));
+      await pumpEventQueue();
+      expect(ids(it), [9, 8, 7]);
+      await library.save([song(950, chat: 2)]);
+      await pumpEventQueue();
+      expect(ids(it), [9, 8, 7]);
+      expect(questions, 1);
+    });
+
+    test('songs for other words do not mix in', () async {
+      answers = {('one', 0): page(9, 7), ('two', 0): page(5, 4)};
+      final it = await chat(query: 'one');
+      expect(ids(it), [9, 8, 7]);
+      final search = it.search('two');
+      await library.save([song(960, chat: 2)], chats: const [Chat(2, 'B')]);
+      await pumpEventQueue();
+      await search;
+      await pumpEventQueue();
+      expect(ids(it), [5, 4]);
+    });
+
+    test('nothing is left out in one that nobody looked at yet', () async {
+      await library.save([], chats: const [Chat(3, 'New')]);
+      await library.save([
+        song(500, chat: 3),
+        song(20, chat: 3),
+      ], chats: const []);
+      final it = SongPager(
+        library,
+        within: const Within(chat: 3),
+        canMove: () => true,
+        calm: Duration.zero,
+        pause: Duration.zero,
+        ask: () => (from, query) async {
+          final top = from == 0 ? 501 : from;
+          final last = max(1, top - 100);
+          return (
+            songs: [for (var i = top - 1; i >= last; i--) song(i, chat: 3)],
+            next: last == 1 ? 0 : last,
+            total: 500,
+          );
+        },
+      );
+      addTearDown(it.dispose);
+      await pumpEventQueue();
+      while (it.goesFar) {
+        await it.more();
+      }
+      expect(ids(it), [for (var i = 500; i > 0; i--) i]);
+    });
+
+    test('another order has only what is on the phone', () async {
+      final it = await chat(order: SongOrder.title);
+      await it.more();
+      await it.more();
+      expect(it.songs, hasLength(151));
+      expect((it.isPart, it.goesFar), (true, false));
+      expect(asked, isEmpty);
+    });
   });
 }

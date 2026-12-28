@@ -11,6 +11,7 @@ import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/find/far_page.dart';
 import 'package:gramix/ui/features/library/chat_header.dart';
+import 'package:gramix/ui/features/find/far_songs.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
@@ -241,5 +242,34 @@ class _Middle extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 32),
       child: Hint(text),
     ),
+  );
+}
+
+/// For when many pages had no song, but there are more.
+class LookFurther extends StatefulWidget {
+  const LookFurther(this.songs, {super.key});
+  final FarSongs songs;
+  @override
+  State<LookFurther> createState() => _LookFurtherState();
+}
+
+class _LookFurtherState extends State<LookFurther> {
+  bool _busy = false;
+
+  Future<void> _more() async {
+    setState(() => _busy = true);
+    await widget.songs.more();
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      const Hint('No songs so far.'),
+      TextButton(
+        onPressed: _busy ? null : _more,
+        child: Text(_busy ? 'Looking…' : 'Look further'),
+      ),
+    ],
   );
 }

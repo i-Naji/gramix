@@ -136,6 +136,15 @@ class _FarPageState extends ConsumerState<FarPage> {
                       const SizedBox(height: 10),
                     ],
                     if (!_profile) _joinButton(online),
+                    if (_songs.loaded && songs.isEmpty && !_songs.ended)
+                      LookFurther(_songs)
+                    else if (_songs.loaded && songs.isEmpty)
+                      Hint(
+                        _profile
+                            ? 'There is no music on this profile.'
+                            : 'There are no songs here. Telegram lists no music files '
+                                  'in this chat.',
+                      ),
                     if (_songs.problem case final problem?) ...[
                       Hint(why(problem)),
                       TextButton(

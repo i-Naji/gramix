@@ -96,6 +96,7 @@ class _TagPageState extends ConsumerState<TagPage> {
                   _ when songs.isEmpty && _songs.ended => const Hint(
                     'No songs have this tag.',
                   ),
+                  _ when songs.isEmpty => LookFurther(_songs),
                   _ => PlayButtons(
                     onPlay: () => _play(0, shuffled: false),
                     onShuffle: () =>

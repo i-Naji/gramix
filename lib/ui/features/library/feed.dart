@@ -73,6 +73,11 @@ final artistSongProvider = FutureProvider.autoDispose.family<Song?, String>((
 });
 final playlistsProvider = _from((library) => library.playlists());
 
+final everywhereProvider =
+    StreamProvider.autoDispose<({int songs, int open, int chats})>(
+      (ref) => ref.watch(libraryProvider)?.everywhere() ?? const Stream.empty(),
+    );
+
 final chatDepthProvider = StreamProvider.autoDispose.family<ChatDepth?, int>(
   (ref, chat) =>
       ref.watch(libraryProvider)?.depth(chat) ?? const Stream.empty(),

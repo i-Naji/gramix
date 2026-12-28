@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 
+/// Asks Telegram for songs of a chat with these words, before a message.
+typedef AskChat = Future<ChatAudioPage> Function(int from, String query);
+
 /// The part of a list that is loaded. A chat goes on with Telegram's songs.
 class SongPager extends ChangeNotifier {
   SongPager(
@@ -13,6 +16,7 @@ class SongPager extends ChangeNotifier {
     required this.canMove,
     this.countChats = false,
     this.countAll = true,
+    this.ask,
     String query = '',
     SongOrder? order,
     this.calm = const Duration(milliseconds: 400),
@@ -36,6 +40,9 @@ class SongPager extends ChangeNotifier {
   /// Looks up [chatsWith] once for each page.
   final bool countChats;
 
+  /// Null while nobody can be asked.
+  final AskChat? Function()? ask;
+
   /// Keeps [totals], which reads every song for each search.
   final bool countAll;
   final _chats = <String, int>{};
@@ -55,6 +62,7 @@ class SongPager extends ChangeNotifier {
 
   /// The keys of [songs], and those of them that Telegram sent.
   final _had = <String>{};
+  var _farSongs = <Song>[];
   Totals totals = (songs: 0, length: Duration.zero);
   int get count => totals.songs;
 
@@ -69,6 +77,9 @@ class SongPager extends ChangeNotifier {
   /// Telegram has older songs than the phone.
   bool get isPart => depth?.from != null;
 
+  /// The phone has nothing more, and Telegram may.
+  bool get goesFar => _end && _far != null;
+
   bool asking = false;
 
   /// Why Telegram did not answer.
@@ -82,8 +93,15 @@ class SongPager extends ChangeNotifier {
   Song? _last;
   bool _end = false, _late = false, _gone = false;
 
+  /// Where Telegram's songs go on. Null when there are none.
+  int? _far, _start;
+
+  (String, SongOrder)? _shown;
+
   Future<void> get ready => _loading ?? Future.value();
 
+  /// Pages in a row that can be without a new song.
+  static const _empty = 10;
   int _turn = 0, _searches = 0;
   Future<void>? _more, _loading;
   late final StreamSubscription<void> _changes;
@@ -171,20 +189,42 @@ class SongPager extends ChangeNotifier {
 
   /// With [keep], what Telegram sent for the same words stays.
   Future<void> _first(bool keep) async {
-    final turn = ++_turn;
+    final turn = ++_turn, before = depth?.from;
     _more = null;
     _late = asking = false;
     ChatDepth? now;
+    if (within.chat case final chat? when ask != null) {
+      now = await library.depthNow(chat);
+      if (turn != _turn || _gone) return;
+    }
     depth = now;
     final page = await _page();
     if (turn != _turn || _gone) return;
+    final what = (_query, _order);
+    final wasFar =
+        keep &&
+        _shown == what &&
+        _end &&
+        (_farSongs.isNotEmpty || _far != _start);
+    _shown = what;
     _last = page.lastOrNull;
     _end = page.length < _size;
     loaded = true;
+    if (wasFar && _end && isPart && (_hasWords || now?.from == before)) {
+      _show([...page]);
+      _add(_farSongs);
+      return notifyListeners();
+    }
     _show([...page]);
+    _farSongs = [];
     problem = null;
+    _far = _start = !_inOrder || !isPart
+        ? null
+        : _hasWords
+        ? 0
+        : _border(page);
     notifyListeners();
-    if (page.length < 40) unawaited(more());
+    if (goesFar && page.length < 40) unawaited(more());
   }
 
   bool get _hasWords => _query.trim().isNotEmpty;
@@ -203,14 +243,54 @@ class SongPager extends ChangeNotifier {
   /// Telegram only knows the order by date.
   bool get _inOrder => _order == SongOrder.newest || _order == SongOrder.mine;
 
+  /// Where the stored songs end. It can have moved since we looked.
+  int _border(List<Song> page) =>
+      depth!.from == 0 ? 0 : page.lastOrNull?.messageId ?? depth!.from!;
+
   /// Loads the next page. Calls during a load share it.
-  Future<void> more() =>
-      _end && (problem != null) ? Future.value() : _more ??= _next();
+  Future<void> more() => _end && (_far == null || problem != null)
+      ? Future.value()
+      : _more ??= _end ? _fromFar() : _next();
 
   Future<void> retry() {
     if (problem == null) return Future.value();
     problem = null;
     return more();
+  }
+
+  Future<void> _fromFar() async {
+    final turn = _turn, before = _had.length;
+    asking = true;
+    notifyListeners();
+    await _loading;
+    if (turn != _turn || _gone) return;
+    if (_hasWords && _far == 0) {
+      await Future<void>.delayed(pause);
+      if (turn != _turn || _gone) return;
+    }
+    try {
+      for (var i = 0; i < _empty && _far != null; i++) {
+        final ask = this.ask?.call();
+        if (ask == null) {
+          throw const NoConnection('Older songs need a connection.');
+        }
+        final from = _far!;
+        final page = await ask(from, _query.trim());
+        if (turn != _turn || _gone) return;
+        _farSongs.addAll(page.songs);
+        _add(page.songs);
+        _far = page.next == 0 || page.next == from ? null : page.next;
+        if (_had.length > before) break;
+      }
+      _more = null;
+    } catch (error) {
+      if (turn != _turn || _gone) return;
+      _more = null;
+      problem = error;
+    }
+    asking = false;
+    notifyListeners();
+    if (_late) unawaited(catchUp());
   }
 
   Future<void> _next() async {
@@ -227,6 +307,9 @@ class SongPager extends ChangeNotifier {
     _last = page.lastOrNull ?? _last;
     _add(page);
     _end = page.length < _size;
+    if (page.isNotEmpty && _far != null && !_hasWords) {
+      _far = _start = _border(page);
+    }
     notifyListeners();
   }
 

@@ -68,6 +68,18 @@ class _SongPageState extends ConsumerState<SongPage> {
     within: widget.within,
     order: order,
     canMove: () => _atTop,
+    ask: () {
+      final chat = widget.within.chat;
+      if (chat == null || ref.read(askProvider) == null) return null;
+      final client = ref.read(sessionProvider.notifier).client;
+      return client == null
+          ? null
+          : (from, query) {
+              Future<ChatAudioPage> next() =>
+                  client.chatAudio(chat, from: from, query: query);
+              return ref.read(sessionProvider).library?.first(next) ?? next();
+            };
+    },
   );
 
   /// Opens the list again after a damaged library was replaced.
@@ -397,7 +409,8 @@ class _SongPageState extends ConsumerState<SongPage> {
                       );
                     },
                   ),
-                  if (_pager.loaded) SliverToBoxAdapter(),
+                  if (_pager.loaded && _pager.goesFar)
+                    SliverToBoxAdapter(child: _further()),
                   if (empty == null) const SliverToBoxAdapter(child: EndRoom()),
                 ],
               );
@@ -415,6 +428,40 @@ class _SongPageState extends ConsumerState<SongPage> {
     if (_pager.order == SongOrder.newest) return null;
     return 'Only the ${songCount(depth!.kept)} on this phone are sorted. '
         'Telegram has the older ones, newest first.';
+  }
+
+  /// Below the last stored song, while Telegram looks for older ones.
+  Widget _further() {
+    final problem = _pager.problem;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: problem == null
+          ? SizedBox(
+              height: 26,
+              child: !_pager.asking
+                  ? null
+                  : const Center(
+                      child: SizedBox.square(
+                        dimension: 26,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.6,
+                          semanticsLabel: 'Loading older songs',
+                        ),
+                      ),
+                    ),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Hint(why(problem)),
+                if (problem is! NoConnection)
+                  TextButton(
+                    onPressed: _pager.retry,
+                    child: const Text('Try again'),
+                  ),
+              ],
+            ),
+    );
   }
 
   Widget _bar() {
@@ -506,7 +553,7 @@ class _SongPageState extends ConsumerState<SongPage> {
 
   /// Says why there are no songs, unless the search still runs.
   Empty? _empty(IndexStatus index) {
-    if (!_pager.loaded || _pager.hasSongs) return null;
+    if (!_pager.loaded || _pager.hasSongs || _pager.goesFar) return null;
     if (_query.text.trim().isNotEmpty) {
       return noMatches(() {
         _query.clear();
