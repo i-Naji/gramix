@@ -38,13 +38,15 @@ final inFolderProvider = StreamProvider.autoDispose.family<Set<int>, int>(
   (ref, folder) =>
       ref.watch(libraryProvider)?.inFolder(folder) ?? Stream.value(const {}),
 );
+final hidesArchiveProvider = _from((library) => library.hidesArchive());
 
 /// Without the archived ones, unless you want to see them.
 final chatsProvider = Provider<AsyncValue<List<ChatSongs>>>((ref) {
   final every = ref.watch(everyChatProvider);
+  final hides = ref.watch(hidesArchiveProvider);
   final folders = ref.watch(chatFoldersProvider);
-  if (folders.isLoading) return const AsyncLoading();
-  final hidden = null;
+  if (hides.isLoading || folders.isLoading) return const AsyncLoading();
+  final hidden = hides.value == false ? null : archiveIn(folders.value);
   if (hidden == null) return every;
   return every.whenData(
     (chats) => [
@@ -53,6 +55,10 @@ final chatsProvider = Provider<AsyncValue<List<ChatSongs>>>((ref) {
     ],
   );
 });
+
+/// Null when no archived chat has music.
+ChatFolder? archiveIn(List<ChatFolder>? folders) =>
+    folders?.where((folder) => folder.id == archive).firstOrNull;
 
 final chatFoldersProvider = _from((library) => library.folders());
 final recentProvider = _from((library) => library.recent(20));

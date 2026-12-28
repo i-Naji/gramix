@@ -32,6 +32,9 @@ typedef Playlist = ({int id, String name, int songs, List<Song> covers});
 /// A chat folder, or the archive.
 typedef ChatFolder = ({int id, String name, Set<int> chats});
 
+/// The [ChatFolder.id] of the archive. Telegram counts folders from 2.
+const archive = 1;
+
 enum Smart { mostPlayed, forgotten, popular }
 
 /// [mine] is the order of a playlist, or the last added first.
@@ -1131,12 +1134,63 @@ class Library {
     }
   });
 
+  Future<void> saveArchive(Iterable<int> chats) => db.transaction(() async {
+    final inside = db.select(db.folderChats)
+      ..where((f) => f.folder.equals(archive));
+    final old = {for (final row in await inside.get()) row.chat};
+    final now = {...chats};
+    final moved = old.difference(now).union(now.difference(old));
+    if (moved.isEmpty) return;
+    await (db.delete(
+      db.folderChats,
+    )..where((f) => f.folder.equals(archive))).go();
+    await db.batch(
+      (batch) => batch
+        ..insert(
+          db.folders,
+          FoldersCompanion.insert(
+            id: const Value(archive),
+            name: 'Archived',
+            place: 1 << 30,
+          ),
+          mode: InsertMode.insertOrIgnore,
+        )
+        ..insertAll(db.folderChats, [
+          for (final chat in now)
+            FolderChatsCompanion.insert(folder: archive, chat: chat),
+        ]),
+    );
+    await _listAgain('chat IN (${moved.join(', ')})');
+  });
+
+  /// Whether songs from archived chats stay out of the lists.
+  Stream<bool> hidesArchive() => db
+      .select(db.syncState)
+      .watchSingleOrNull()
+      .map((row) => row?.hideArchive ?? true)
+      .distinct();
+
+  Future<void> hideArchive(bool on) => db.transaction(() async {
+    await db
+        .into(db.syncState)
+        .insertOnConflictUpdate(
+          SyncStateCompanion.insert(id: const Value(0), hideArchive: Value(on)),
+        );
+    await _listAgain(
+      'chat IN (SELECT chat FROM folder_chats WHERE folder = $archive)',
+    );
+  });
+
   /// Replaces all folders except the archive.
   Future<void> saveFolders(
     List<({int id, String name, List<int> chats})> folders,
   ) => db.transaction(() async {
-    await (db.delete(db.folders)).go();
-    await (db.delete(db.folderChats)).go();
+    await (db.delete(
+      db.folders,
+    )..where((f) => f.id.equals(archive).not())).go();
+    await (db.delete(
+      db.folderChats,
+    )..where((f) => f.folder.equals(archive).not())).go();
     await db.batch((batch) {
       for (final (i, folder) in folders.indexed) {
         batch
@@ -1434,6 +1488,9 @@ class Library {
       );
     }
   }
+
+  Future<void> _listAgain(String test) =>
+      _setListed('unique_id IN (SELECT unique_id FROM songs WHERE $test)');
 
   Future<void> _setListed(String test, [List<Variable> values = const []]) =>
       db.customUpdate(

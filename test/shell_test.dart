@@ -990,6 +990,26 @@ void main() {
       });
     }
 
+    testWidgets('is found in its folder, also from the archive', (
+      tester,
+    ) async {
+      await show(tester);
+      await library.save([], chats: const [quiet]);
+      await library.saveArchive([9]);
+      await library.saveFolders([
+        (id: 5, name: 'Evening', chats: [1, 9]),
+      ]);
+      await tester.tap(tab('Chats'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Evening').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).hitTestable(), 'quiet');
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(find.text('Quiet Corner').hitTestable(), findsOneWidget);
+      await leave(tester);
+    });
+
     testWidgets('a friend you play from still opens with their profile', (
       tester,
     ) async {
@@ -999,6 +1019,14 @@ void main() {
       tester.state<ShellState>(find.byType(Shell)).openChat(friend);
       await wait(tester);
       expect(find.byType(FarPage), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('is not there when it is archived and hidden', (tester) async {
+      await show(tester);
+      await library.save([], chats: const [quiet]);
+      await library.saveArchive([9]);
+      expect(await tester.runAsync(() => library.waiting().first), isEmpty);
       await leave(tester);
     });
   });

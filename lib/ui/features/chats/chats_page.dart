@@ -75,7 +75,10 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
     final every = ref.watch(everyChatProvider).value;
     // A folder can have archived chats.
     final all = filter.folder == null ? ref.watch(chatsProvider).value : every;
-    final archived = null;
+    final archived =
+        filter == allChats && (ref.watch(hidesArchiveProvider).value ?? true)
+        ? archiveIn(ref.watch(chatFoldersProvider).value)
+        : null;
     final want = words(_query.text);
     final chats = [
       for (final c in all ?? const <ChatSongs>[])
@@ -166,6 +169,9 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
                           1 => '1 chat',
                           final n => '$n chats',
                         },
+                        onTap: () => _show(
+                          () => _filter = (kind: null, folder: archive),
+                        ),
                       ),
                     ],
                   ),

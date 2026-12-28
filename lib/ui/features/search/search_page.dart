@@ -213,6 +213,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       _drop();
       _search();
     });
+    ref.listen(hidesArchiveProvider.select((h) => h.value), (was, now) {
+      if (was == null || now == null) return;
+      _drop();
+      _search();
+    });
+    ref.listen(chatFoldersProvider.select((f) => archiveIn(f.value)?.chats), (
+      was,
+      now,
+    ) {
+      if (now == null || ref.read(hidesArchiveProvider).value == false) return;
+      final hidden = now.difference(was ?? const {});
+      if (_filter.folder == archive ||
+          !(_pager?.songs.any((s) => hidden.contains(s.chatId)) ?? false)) {
+        return;
+      }
+      _drop();
+      _search();
+    });
     final pager = _pager;
     final mixed = _kind == _Kind.all && !_filtered;
     return Scaffold(

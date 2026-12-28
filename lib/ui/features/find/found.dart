@@ -37,7 +37,7 @@ final foundSongsProvider = FutureProvider.autoDispose
       final ask = ref.watch(askProvider);
       final library = ref.watch(libraryProvider);
       if (ask == null || library == null) return const [];
-      final open = true;
+      final open = ref.watch(hidesArchiveProvider).value ?? true;
       final online = _online(ref);
       final want = words(query).split(' ');
       final found = <String, Song>{};

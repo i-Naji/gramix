@@ -116,6 +116,13 @@ class LibrarySync {
       final client = _client;
       if (client == null) return;
       _notFound = false;
+      // The next connection asks again.
+      try {
+        final archived = await client.archivedChats();
+        if (_client == client) await library.saveArchive(archived);
+      } catch (_) {
+        _notFound = true;
+      }
       try {
         final folders = client.folders;
         if (folders == null) continue;

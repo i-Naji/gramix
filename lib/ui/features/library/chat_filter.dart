@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/line.dart';
@@ -42,12 +43,17 @@ class ChatFilters extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final all = ref.watch(chatFoldersProvider).value ?? const [];
+    final folders = all.where((f) => f.id != archive);
     return Pills<ChatFilter>(
       values: [
         allChats,
+        for (final folder in folders) (kind: null, folder: folder.id),
         (kind: ChatKind.channel, folder: null),
         (kind: ChatKind.group, folder: null),
-        if (saved) (kind: ChatKind.saved, folder: null),
+        if (saved)
+          (kind: ChatKind.saved, folder: null)
+        else if (value.folder == archive)
+          (kind: null, folder: archive),
       ],
       value: value,
       label: (filter) => switch (filter) {
