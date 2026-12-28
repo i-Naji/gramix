@@ -20,7 +20,7 @@ void main() {
   const looked = (next: '', since: 0, started: 0, synced: 10000);
 
   setUp(() async {
-    library = Library(LibraryDb(NativeDatabase.memory()));
+    library = Library(LibraryDb(NativeDatabase.memory()), perChat: 4);
     await library.save([], point: looked);
     addTearDown(library.close);
     client = FakeClient();
@@ -360,6 +360,27 @@ void main() {
         ..archived = [3, 4];
     });
 
+    test('gives each chat a page before any gets a second', () async {
+      final job = indexer();
+      await job.run();
+      expect(asked(), ['2 0', '1 0', '3 0', '4 0', '2 2', '1 8']);
+      expect((await kept(1), await kept(2), await kept(3)), (4, 3, 1));
+      expect(client.askedPages, [(offset: '', minDate: 0)]);
+      expect((await library.point()).synced, 10000);
+      expect(job.status.value.stage, IndexStage.done);
+      final chats = {
+        for (final c in await library.chats().first) c.chat.id: c.songs,
+      };
+      expect(chats, {1: 9, 2: 3, 3: 1});
+      expect(await library.depth(1).first, (
+        from: 6,
+        kept: 4,
+        total: 9,
+        keepAll: false,
+      ));
+      expect((await library.depth(2).first)?.from, isNull);
+    });
+
     test('counts what all chats have, also on Telegram', () async {
       await library.save([], chats: const [Chat(1, 'A'), Chat(2, 'B')]);
       expect(await library.everywhere().first, (songs: 0, open: 2, chats: 2));
@@ -401,12 +422,61 @@ void main() {
       expect((await kept(1), await kept(2), await kept(3)), (4, 3, 1));
     });
 
+    test('a slow list of chats holds up nothing later on', () async {
+      await indexer().run();
+      final list = client.listing = Completer();
+      chat(5, 1);
+      client.chatList = [2, 1, 5];
+      await library.save([], chats: const [Chat(4, 'Four')]);
+      await library.keepAll(1, true);
+      final run = indexer().run();
+      await pumpEventQueue();
+      expect(await kept(1), 9);
+      list.complete();
+      await run;
+      expect(await kept(5), 1);
+    });
+
     test('needs the list of chats', () async {
       client.chatList = null;
       final job = indexer();
       await job.run();
       expect(job.status.value.stage, IndexStage.failed);
       expect((await library.point()).synced, 0);
+    });
+
+    test('stops early when the phone has enough', () async {
+      library = Library(library.db, perChat: 4, room: 5);
+      await indexer().run();
+      expect(asked(), ['2 0', '1 0', '3 0', '4 0']);
+      expect(await library.count().first, 5);
+    });
+
+    test('gets every song of a chat you want to have', () async {
+      await indexer().run();
+      await library.keepAll(1, true);
+      await indexer().run();
+      expect(await kept(1), 9);
+      expect((await library.depth(1).first)?.from, isNull);
+      await library.keepAll(1, false);
+      client.log.clear();
+      await indexer().run();
+      expect(await kept(1), 4);
+      expect(asked(), isEmpty);
+      expect((await library.depth(1).first)?.total, 9);
+    });
+
+    test('a wish during the clean-up is not lost', () async {
+      final trimming = _Trimming(library.db);
+      library = trimming;
+      late Indexer job;
+      trimming.onTrim = () async {
+        await library.keepAll(1, true);
+        unawaited(job.run());
+      };
+      job = indexer();
+      await job.run();
+      expect(await kept(1), 9);
     });
 
     test('the chat you open gets its songs first', () async {
@@ -466,4 +536,16 @@ void main() {
     await indexer().run();
     expect(client.log, isEmpty);
   });
+}
+
+class _Trimming extends Library {
+  _Trimming(super.db) : super(perChat: 4);
+  Future<void> Function()? onTrim;
+  @override
+  Future<void> trim({int step = 2000}) async {
+    await super.trim(step: step);
+    final call = onTrim;
+    onTrim = null;
+    await call?.call();
+  }
 }

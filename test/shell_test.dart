@@ -1741,6 +1741,18 @@ void main() {
       await leave(tester);
     });
 
+    testWidgets('can have all of them on the phone', (tester) async {
+      await part(tester);
+      await openChat(tester);
+      await tester.tap(find.byTooltip('More').hitTestable().last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('60 of 200 songs'), findsOneWidget);
+      await tester.tap(find.text('Keep all songs in the list'));
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      expect((await library.depthNow(1))?.keepAll, isTrue);
+      await leave(tester);
+    });
+
     testWidgets('says that another order is only of those on the phone', (
       tester,
     ) async {

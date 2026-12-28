@@ -206,6 +206,7 @@ class _SongPageState extends ConsumerState<SongPage> {
     return showListMenu(
       context,
       title: _title,
+      chat: within.chat,
       rows: [
         if (some)
           MenuRow(
@@ -217,7 +218,9 @@ class _SongPageState extends ConsumerState<SongPage> {
         if (some && !within.saved && ref.read(downloadsProvider) != null)
           MenuRow(
             Icons.download_for_offline_outlined,
-            _pager.query.isEmpty ? 'Download the newest' : 'Download all',
+            _pager.isPart && _pager.query.isEmpty
+                ? 'Download the newest'
+                : 'Download all',
             detail: _pager.counted && _pager.count > 0
                 ? songCount(_pager.count)
                 : null,
@@ -370,6 +373,7 @@ class _SongPageState extends ConsumerState<SongPage> {
                         ],
                         if (widget.within.saved) const SaveStatus(),
                         if (note != null) Hint(note),
+                        if (_onlyHere case final hint?) Hint(hint),
                       ],
                     ),
                   ),
@@ -404,6 +408,15 @@ class _SongPageState extends ConsumerState<SongPage> {
     );
   }
 
+  /// Why an order of a big chat doesn't have all of its songs.
+  String? get _onlyHere {
+    final depth = _pager.depth;
+    if (depth?.from == null || !_pager.hasSongs) return null;
+    if (_pager.order == SongOrder.newest) return null;
+    return 'Only the ${songCount(depth!.kept)} on this phone are sorted. '
+        'Telegram has the older ones, newest first.';
+  }
+
   Widget _bar() {
     final chat = widget.chat;
     final canSearch = _searching || _pager.hasSongs;
@@ -431,10 +444,22 @@ class _SongPageState extends ConsumerState<SongPage> {
         ),
       );
     }
+    final count = _pager.totals, depth = _pager.depth;
     return ChatHeader(
       chat,
       title: _title,
-      detail: [kindName(chat.kind)].join(', '),
+      detail: [
+        kindName(chat.kind),
+        if (depth != null && depth.from != null) ...[
+          if (depth.total case final all?)
+            songCount(all)
+          else if (depth.kept > 0)
+            'more than ${songCount(depth.kept)}',
+        ] else if (_pager.counted) ...[
+          songCount(count.songs),
+          listeningTime(count.length),
+        ],
+      ].join(', '),
       small: _searching,
       actions: [
         if (canSearch)
@@ -462,7 +487,7 @@ class _SongPageState extends ConsumerState<SongPage> {
         return playSongs(ref, some, shuffled: shuffled, list: list);
       }
 
-      if (_pager.songs.isNotEmpty && !shuffled) return shown();
+      if (_pager.isPart && _pager.songs.isNotEmpty && !shuffled) return shown();
       final found = await playWithin(
         ref,
         widget.within,

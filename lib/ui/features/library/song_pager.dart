@@ -63,6 +63,12 @@ class SongPager extends ChangeNotifier {
 
   bool loaded = false;
 
+  /// How much of the chat is stored. Null for other lists.
+  ChatDepth? depth;
+
+  /// Telegram has older songs than the phone.
+  bool get isPart => depth?.from != null;
+
   bool asking = false;
 
   /// Why Telegram did not answer.
@@ -168,6 +174,8 @@ class SongPager extends ChangeNotifier {
     final turn = ++_turn;
     _more = null;
     _late = asking = false;
+    ChatDepth? now;
+    depth = now;
     final page = await _page();
     if (turn != _turn || _gone) return;
     _last = page.lastOrNull;
@@ -187,10 +195,13 @@ class SongPager extends ChangeNotifier {
         if (_had.add(song.key)) song,
     ]);
     // Not indexed yet, so there can be gaps.
-    if (!_hasWords) {
+    if (depth?.from == 0 && !_hasWords) {
       songs.sort((a, b) => b.messageId.compareTo(a.messageId));
     }
   }
+
+  /// Telegram only knows the order by date.
+  bool get _inOrder => _order == SongOrder.newest || _order == SongOrder.mine;
 
   /// Loads the next page. Calls during a load share it.
   Future<void> more() =>
@@ -237,7 +248,7 @@ class SongPager extends ChangeNotifier {
         order: _order,
         after: after,
         limit: limit,
-        from: null,
+        from: _inOrder && _query.trim().isEmpty ? depth?.from : null,
       );
       if (countChats) await _count(page);
       return page;

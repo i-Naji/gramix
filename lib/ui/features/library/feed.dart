@@ -73,6 +73,11 @@ final artistSongProvider = FutureProvider.autoDispose.family<Song?, String>((
 });
 final playlistsProvider = _from((library) => library.playlists());
 
+final chatDepthProvider = StreamProvider.autoDispose.family<ChatDepth?, int>(
+  (ref, chat) =>
+      ref.watch(libraryProvider)?.depth(chat) ?? const Stream.empty(),
+);
+
 typedef Section = ({bool liked, bool saved, Smart? smart});
 
 const Section likedSection = (liked: true, saved: false, smart: null);

@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/song_list.dart';
+import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 
 /// The songs of a far [list] after one of them, or before it.
@@ -44,15 +45,54 @@ Future<List<Song>> nextSongs(
   Song after, {
   required bool shuffled,
   required bool backwards,
-}) => library.page(
-  query: list.query,
-  within: list.within,
-  after: shuffled ? null : after,
-  limit: 200,
-  shuffled: shuffled,
-  order: list.order,
-  backwards: backwards,
-);
+}) async {
+  final SongList(:within, :query, :order) = list;
+  final inOrder = order == SongOrder.newest || order == SongOrder.mine;
+  final chat = within.chat;
+  final depth = chat == null || !inOrder || shuffled
+      ? null
+      : await library.depthNow(chat);
+  final from = depth?.from;
+  Future<List<Song>> here(Song? after, {int? from}) => library.page(
+    query: query,
+    within: within,
+    after: after,
+    limit: 200,
+    shuffled: shuffled,
+    order: order,
+    backwards: backwards,
+    from: from,
+  );
+  if (chat == null || from == null) return here(shuffled ? null : after);
+
+  Future<List<Song>> far(Song? after, {bool more = false}) {
+    if (client == null) throw const NoConnection('You are not connected.');
+    return _next(
+      after,
+      (from) =>
+          client.chatAudio(chat, from: from, newer: backwards, query: query),
+      without: !more
+          ? null
+          : (songs) => library.matching(chat, query, [
+              for (final song in songs) song.messageId,
+            ]),
+    );
+  }
+
+  if (words(query).isEmpty) {
+    // Not indexed yet, so there can be gaps.
+    if (from == 0) return client == null ? here(after) : far(after);
+    if (after.messageId < from) return far(after);
+    final songs = await here(after, from: from);
+    return songs.isEmpty && !backwards ? far(after) : songs;
+  }
+  if ((await library.matching(chat, query, [after.messageId])).isNotEmpty) {
+    final songs = await here(after);
+    return songs.isEmpty && !backwards ? far(null, more: true) : songs;
+  }
+  final songs = await far(after, more: true);
+  return songs.isEmpty && backwards ? here(null) : songs;
+}
 
 /// The next page that has songs not in [without].
 Future<List<Song>> _next(

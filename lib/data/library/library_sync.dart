@@ -95,6 +95,11 @@ class LibrarySync {
     unawaited(findFolders());
   }
 
+  Future<void> keepAll(int chat, bool on) async {
+    await library.keepAll(chat, on);
+    look();
+  }
+
   /// Adds a chat you just joined.
   Future<void> joined(Chat chat) async {
     await library.save([], chats: [chat]);
@@ -152,7 +157,22 @@ class LibrarySync {
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
       if (_client != client) throw const Problem('We went offline.');
+      final page = await first(() => client.chatAudio(chat));
       if (_client != client) return;
+      if ((await library.depthNow(chat))?.from == 0) {
+        await library.save(
+          page.songs,
+          history: (
+            chat: chat,
+            from: 0,
+            older: page.next == 0 ? null : page.next,
+            total: page.total,
+          ),
+        );
+      } else {
+        await library.save(page.songs);
+        if (page.total case final songs?) await library.setTotal(chat, songs);
+      }
     } catch (_) {
       _freshened.remove(chat);
     }

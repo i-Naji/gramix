@@ -101,6 +101,9 @@ class Indexer {
           if (await listing) done = false;
           listing = null;
         }
+        if (done && !resumed && !_again && !stopped.isCompleted) {
+          await library.trim();
+        }
       } while ((resumed || _again || !done) && !stopped.isCompleted);
       stage = stopped.isCompleted ? IndexStage.idle : IndexStage.done;
     } catch (error) {

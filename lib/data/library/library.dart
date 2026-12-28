@@ -21,6 +21,9 @@ typedef ChatSongs = ({
   bool keepAll,
 });
 
+/// How much of a chat is stored. Songs before message [from] are missing.
+typedef ChatDepth = ({int? from, int kept, int? total, bool keepAll});
+
 /// Where the search for older songs goes on. Done when [older] is null.
 typedef HistoryPoint = ({int chat, int from, int? older, int? total});
 
@@ -98,8 +101,14 @@ enum SaveState { waiting, done, failed }
 typedef Totals = ({int songs, Duration length});
 
 class Library {
-  Library(this.db);
+  Library(this.db, {this.perChat = keptPerChat, this.room = 100000});
   final LibraryDb db;
+
+  /// How many songs of a chat are stored.
+  final int perChat;
+
+  /// Above this many songs, chats only get their first ones.
+  final int room;
 
   /// Posts deleted since the start. A late page may still hold them.
   final _gone = <(int, int)>{};
@@ -221,6 +230,111 @@ class Library {
           s,
     ];
   }
+
+  /// Null for a chat that isn't one of yours.
+  Stream<ChatDepth?> depth(int chat) => steady(
+    _changesOf([db.chats, db.songs]),
+    () => depthNow(chat),
+    same: (a, b) => a == b,
+    rest: (_) => const Duration(milliseconds: 500),
+  );
+
+  Future<ChatDepth?> depthNow(int chat) async {
+    final row = await db
+        .customSelect(
+          'SELECT older, total, keep_all, '
+          '(SELECT COUNT(*) FROM songs WHERE chat = c.id) AS kept '
+          'FROM chats c WHERE id = ? AND older IS NOT $_stranger',
+          variables: [Variable(chat)],
+        )
+        .getSingleOrNull();
+    if (row == null) return null;
+    final from = row.readNullable<int>('older');
+    final kept = row.read<int>('kept');
+    return (
+      from: from,
+      kept: kept,
+      total: from == null
+          ? kept
+          : switch (row.readNullable<int>('total')) {
+              null || 0 => null,
+              final all => max(kept, all),
+            },
+      keepAll: row.read<bool>('keep_all'),
+    );
+  }
+
+  /// Saves how many songs Telegram counts in a chat.
+  Future<void> setTotal(int chat, int songs) =>
+      (db.update(db.chats)..where((c) => c.id.equals(chat))).write(
+        ChatsCompanion(total: Value(songs)),
+      );
+
+  /// Whether all songs of a chat are stored.
+  Future<void> keepAll(int chat, bool on) => (db.update(
+    db.chats,
+  )..where((c) => c.id.equals(chat))).write(ChatsCompanion(keepAll: Value(on)));
+
+  /// Removes old songs of chats that are far over [perChat], in steps.
+  Future<void> trim({int step = 2000}) async {
+    final find = db.select(db.chats)
+      ..where(
+        (c) =>
+            c.keepAll.not() &
+            // Not indexed yet, so the order isn't known.
+            (c.older.isNull() | c.older.isBiggerThanValue(0)),
+      );
+    for (final chat in [for (final c in await find.get()) c.id]) {
+      while (await _trim(chat, step)) {}
+    }
+  }
+
+  /// False when nothing is left to do.
+  Future<bool> _trim(int chat, int step) => db.transaction(() async {
+    final row = await _chatRow(chat);
+    if (row == null || row.keepAll || row.older == 0) return false;
+    Future<int?> at(int place) async {
+      final found = await db
+          .customSelect(
+            'SELECT message FROM songs WHERE chat = $chat AND message >= '
+            '${row.older ?? 1} ORDER BY message DESC LIMIT 1 OFFSET $place',
+          )
+          .getSingleOrNull();
+      return found?.read<int>('message');
+    }
+
+    var from = row.older;
+    if (await at(perChat + perChat ~/ 10) != null) {
+      from = await at(perChat - 1);
+      final kept = db.songs.message.count();
+      final count = db.selectOnly(db.songs)
+        ..addColumns([kept])
+        ..where(db.songs.chat.equals(chat));
+      final all = row.older == null
+          ? (await count.getSingle()).read(kept)
+          : row.total;
+      await (db.update(db.chats)..where((c) => c.id.equals(chat))).write(
+        ChatsCompanion(older: Value(from), total: Value(all)),
+      );
+    }
+    if (from == null) return false;
+    final old = await db
+        .customSelect(
+          'SELECT message, unique_id FROM songs WHERE chat = $chat '
+          'AND message > 0 AND message < $from '
+          'AND unique_id NOT IN ($filesInUse) LIMIT $step',
+        )
+        .get();
+    if (old.isEmpty) return false;
+    await db.customUpdate(
+      'DELETE FROM songs WHERE chat = $chat AND message IN '
+      '(${old.map((r) => r.read<int>('message')).join(', ')})',
+      updates: {db.songs},
+      updateKind: UpdateKind.delete,
+    );
+    await _relist({for (final row in old) row.read<String>('unique_id')});
+    return old.length == step;
+  });
 
   /// Used in [Chats.older] for a chat you are not in.
   static const _stranger = -1;
@@ -1299,9 +1413,35 @@ class Library {
 
   /// Chats that need a search for older songs, and where it goes on.
   Future<List<({int id, int from})>> unfinished() async {
-    final find = db.select(db.chats)
-      ..where((c) => c.older.isBiggerOrEqualValue(0));
-    return [for (final row in await find.get()) (id: row.id, from: row.older!)];
+    final rows = await db
+        .customSelect(
+          'SELECT id, older, total, keep_all, CASE WHEN keep_all THEN 0 ELSE ('
+          'SELECT COUNT(*) FROM (SELECT 1 FROM songs WHERE chat = chats.id '
+          'AND message >= chats.older LIMIT $perChat)) END AS kept '
+          'FROM chats WHERE older >= 0',
+        )
+        .get();
+    final whole = await db
+        .customSelect(
+          'SELECT COALESCE(SUM((SELECT COUNT(*) FROM (SELECT 1 FROM songs '
+          'WHERE chat = chats.id LIMIT $perChat))), 0) AS kept '
+          'FROM chats WHERE older IS NULL AND NOT keep_all',
+        )
+        .getSingle();
+    final all = rows.fold(
+      whole.read<int>('kept'),
+      (sum, row) => sum + row.read<int>('kept'),
+    );
+    return [
+      for (final row in rows)
+        if (row.read<int>('older') case final from
+            when from == 0 ||
+                row.read<bool>('keep_all') ||
+                // One more page tells the total.
+                row.readNullable<int>('total') == null ||
+                all < room && row.read<int>('kept') < perChat)
+          (id: row.read<int>('id'), from: from),
+    ];
   }
 
   /// Your chats without songs so far.

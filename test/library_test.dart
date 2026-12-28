@@ -856,4 +856,95 @@ void main() {
     expect(counts.length, lessThan(5));
     await sub.cancel();
   });
+
+  group('a chat with more songs than the phone keeps', () {
+    late Library small;
+    setUp(() async {
+      small = Library(LibraryDb(NativeDatabase.memory()), perChat: 10);
+      addTearDown(small.close);
+      await small.save(
+        [
+          for (var i = 1; i <= 30; i++) song(i),
+          song(31, unique: 'twice'),
+          song(5, chat: 2, unique: 'u1-5', date: 1),
+        ],
+        chats: const [Chat(1, 'Big'), Chat(2, 'Small')],
+        whole: true,
+      );
+    });
+    Future<List<int>> left() async => [
+      for (final s in await small.page(within: const Within(chat: 1)))
+        s.messageId,
+    ];
+
+    test('loses the old ones, a few at a time', () async {
+      await small.like(song(3), true);
+      await small.played(song(4));
+      await small.trim(step: 4);
+      expect(await left(), [for (var i = 31; i > 21; i--) i, 4, 3]);
+      expect(await small.depth(1).first, (
+        from: 22,
+        kept: 12,
+        total: 31,
+        keepAll: false,
+      ));
+      final all = await small.page();
+      expect(all.where((s) => s.uniqueId == 'u1-5').single.chatId, 2);
+      expect((await small.chats().first).first.songs, 31);
+      expect((await small.depth(2).first)?.from, isNull);
+    });
+
+    test('is not cut for one new song', () async {
+      await small.trim();
+      await small.save([song(32)]);
+      await small.trim();
+      expect(await left(), hasLength(11));
+      await small.save([song(33)]);
+      await small.trim();
+      expect(await left(), [for (var i = 33; i > 23; i--) i]);
+    });
+
+    test('takes no old song from an edit', () async {
+      await small.like(song(3), true);
+      await small.trim();
+      await small.save([song(2), song(3, title: 'Edited')], back: true);
+      expect((await left()).last, 3);
+      expect(await small.page(query: 'edited'), hasLength(1));
+    });
+
+    test('a song you like while old ones go out stays', () async {
+      for (var i = 1; i <= 8; i++) {
+        final liking = small.like(song(i), true);
+        final adding = i.isOdd ? small.addPlaylist('$i') : null;
+        await small.trim(step: 3);
+        await liking;
+        await adding;
+        final liked = await small.page(within: const Within(liked: true));
+        expect(liked, hasLength(i));
+        await small.save([song(100 + i)]);
+      }
+    });
+
+    test('drops an answer that comes too late', () async {
+      await small.trim();
+      await small.save(
+        [song(20)],
+        history: (chat: 1, from: 25, older: 19, total: 31),
+      );
+      expect(await left(), hasLength(10));
+      expect((await small.depth(1).first)?.from, 22);
+    });
+
+    test('keeps an old one that you play', () async {
+      await small.trim();
+      await small.played(song(7));
+      expect((await small.recent(5).first).single.messageId, 7);
+      await small.played(song(7, chat: 9, unique: 'far'));
+      expect(await small.recent(5).first, hasLength(1));
+      expect(
+        await small.page(within: const Within(chat: 1), from: 22),
+        hasLength(10),
+      );
+    });
+  });
 }
