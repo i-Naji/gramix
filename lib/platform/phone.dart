@@ -35,6 +35,18 @@ void musicChanged(String path) => _ask('musicChanged', path).ignore();
 
 Future<bool> openMusicFolder(String path) => _ask('openFolder', path);
 
+/// The characters this phone has no font for, as sorted ranges.
+Future<List<int>> missingLetters() async {
+  try {
+    return await _phone
+            .invokeListMethod<int>('missingLetters')
+            .timeout(const Duration(seconds: 1)) ??
+        const [];
+  } catch (_) {
+    return const [];
+  }
+}
+
 Future<bool> _ask(String what, [Object? detail]) async {
   try {
     return await _phone.invokeMethod<bool>(what, detail) ?? false;

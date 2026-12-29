@@ -1,4 +1,5 @@
 import AVKit
+import CoreText
 import Flutter
 import UIKit
 
@@ -49,6 +50,11 @@ import UIKit
         UIApplication.shared.open(url) { result($0) }
       case "output":
         result(self?.pickOutput() ?? false)
+      case "missingLetters":
+        DispatchQueue.global(qos: .userInitiated).async {
+          let ranges = missingLetters()
+          DispatchQueue.main.async { result(ranges) }
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -72,4 +78,36 @@ import UIKit
     button.sendActions(for: .touchUpInside)
     return true
   }
+}
+
+/// The characters without a font, as sorted ranges.
+private func missingLetters() -> [Int] {
+  let font = CTFontCreateUIFontForLanguage(.system, 16, nil)!
+  let blocks: [ClosedRange<UInt32>] = [
+    0x860...0x2fff, 0xa000...0xabff, 0xe000...0xf8ff, 0xfb00...0xffef,
+    0x10000...0x16fff, 0x1cc00...0x1ceff, 0x1d000...0x1d7ff, 0x1e000...0x1fbff,
+  ]
+  var ranges: [Int] = []
+  for code in blocks.joined() {
+    guard let letter = Unicode.Scalar(code) else { continue }
+    switch letter.properties.generalCategory {
+    // These have no shape of their own.
+    case .nonspacingMark, .enclosingMark, .spacingMark, .format, .control,
+      .spaceSeparator, .lineSeparator, .paragraphSeparator:
+      continue
+    default: break
+    }
+    if letter.properties.generalCategory != .unassigned {
+      let text = String(Character(letter))
+      let used = CTFontCreateForString(
+        font, text as CFString, CFRange(location: 0, length: text.utf16.count))
+      guard (CTFontCopyPostScriptName(used) as String).contains("LastResort") else { continue }
+    }
+    if let last = ranges.last, last == Int(code) - 1 {
+      ranges[ranges.count - 1] = Int(code)
+    } else {
+      ranges += [Int(code), Int(code)]
+    }
+  }
+  return ranges
 }

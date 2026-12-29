@@ -200,6 +200,10 @@ String? _plain(int rune) {
 const _outlined = [0x1ccd6, 0x1ccf9];
 List<int> _missing = _outlined;
 
+/// Sets the characters this phone has no font for, as sorted ranges.
+void cantDraw(List<int> ranges) =>
+    _missing = ranges.isEmpty ? _outlined : ranges;
+
 bool _isMissing(int rune) {
   if (rune < 0x860) return false;
   if (rune >= _outlined.first && rune <= _outlined.last) return true;

@@ -44,6 +44,16 @@ void main() {
     expect(drawable('𝓜usic آهنگ 🎧'), '𝓜usic آهنگ 🎧');
   });
 
+  test('the phone tells which letters it can not draw', () {
+    addTearDown(() => cantDraw(const []));
+    cantDraw([0x1d400, 0x1d433, 0x1f5a6, 0x1f5a7]);
+    expect(drawable('\u{1D400}\u{1D401}\u{1D41C} 2'), 'ABC 2');
+    expect(drawable('\u{1F5A6} Radio \u{1F5A7}'), 'Radio');
+    expect(drawable('\u{1F5A6}'), '');
+    expect(drawable('  آهنگ 🎧 '), '  آهنگ 🎧 ');
+    expect(drawable('\u{1CCE2}'), 'M');
+  });
+
   test('signs piled up as decoration are left out', () {
     expect(
       drawable('\u2654\u20EE\uABED\u20DD\u20EE\u{1F340}\u{1D469} \u{1D46C}'),

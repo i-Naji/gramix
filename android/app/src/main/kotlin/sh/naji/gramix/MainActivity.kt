@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Paint
 import android.media.MediaRouter2
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -15,6 +16,7 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import kotlin.concurrent.thread
 
 class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -34,6 +36,10 @@ class MainActivity : AudioServiceActivity() {
                         result.success(true)
                     }
                     "openFolder" -> result.success(openFolder(call.arguments as String))
+                    "missingLetters" -> thread {
+                        val ranges = missingLetters()
+                        runOnUiThread { result.success(ranges) }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -85,6 +91,34 @@ class MainActivity : AudioServiceActivity() {
                 folder, DocumentsContract.Document.MIME_TYPE_DIR,
             ),
         )
+    }
+
+    /** The characters without a font, as sorted ranges. */
+    private fun missingLetters(): List<Int> {
+        val paint = Paint()
+        val blocks = listOf(
+            0x860..0x2fff, 0xa000..0xabff, 0xe000..0xf8ff, 0xfb00..0xffef,
+            0x10000..0x16fff, 0x1cc00..0x1ceff, 0x1d000..0x1d7ff,
+            0x1e000..0x1fbff,
+        )
+        // These have no shape of their own.
+        val shapeless = setOf(
+            Character.NON_SPACING_MARK, Character.ENCLOSING_MARK,
+            Character.COMBINING_SPACING_MARK, Character.FORMAT, Character.CONTROL,
+            Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR,
+            Character.PARAGRAPH_SEPARATOR,
+        ).map { it.toInt() }
+        val ranges = mutableListOf<Int>()
+        for (code in blocks.flatten()) {
+            if (Character.getType(code) in shapeless) continue
+            if (paint.hasGlyph(String(Character.toChars(code)))) continue
+            if (ranges.lastOrNull() == code - 1) {
+                ranges[ranges.lastIndex] = code
+            } else {
+                ranges += listOf(code, code)
+            }
+        }
+        return ranges
     }
 
     private fun pickOutput(): Boolean {
