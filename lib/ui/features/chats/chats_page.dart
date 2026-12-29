@@ -18,6 +18,7 @@ import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/library/sorting.dart';
+import 'package:gramix/ui/features/settings/connection_title.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
 
 enum ChatOrder { latest, songs, name }
@@ -127,6 +128,7 @@ class _ChatsPageState extends ConsumerState<ChatsPage> {
         key: _list,
         title: TabTitle(
           'Chats',
+          live: ConnectionTitle.new,
           action: IconButton(
             tooltip: 'Sort chats',
             onPressed: () => _sort(order),

@@ -83,6 +83,34 @@ class SessionState {
         _ => false,
       };
 
+  static const _signingOut = 'Signing out…';
+
+  String get status => switch (connection) {
+    _ when leaving => _signingOut,
+    _ when stage == SessionStage.offline => 'Offline',
+    'connectionStateWaitingForNetwork' => 'Offline',
+    'connectionStateConnectingToProxy' ||
+    'connectionStateConnecting' => 'Connecting…',
+    'connectionStateUpdating' => 'Updating…',
+    '' when ping == null => 'Connecting…',
+    _ => ping == null ? 'Online' : '$ping ms',
+  };
+
+  static const noNetwork = 'Waiting for network…';
+  static const notConnected = 'Not connected';
+
+  /// The connection state for the title of a tab. Null when all is well.
+  String? get trouble => switch (connection) {
+    _ when leaving => _signingOut,
+    _ when stage == SessionStage.offline => notConnected,
+    'connectionStateWaitingForNetwork' => noNetwork,
+    'connectionStateConnectingToProxy' => 'Connecting to proxy…',
+    'connectionStateConnecting' => 'Connecting…',
+    'connectionStateUpdating' => 'Updating…',
+    '' when ping == null => 'Connecting…',
+    _ => null,
+  };
+
   SessionState copyWith({
     SessionStage? stage,
     bool? busy,

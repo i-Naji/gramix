@@ -24,6 +24,7 @@ import 'package:gramix/ui/features/library/song_pager.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
 import 'package:gramix/ui/features/search/song_filter.dart';
 import 'package:gramix/ui/features/search/telegram_results.dart';
+import 'package:gramix/ui/features/settings/connection_title.dart';
 
 enum _Kind {
   all('All'),
@@ -245,7 +246,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           listenable: Listenable.merge([?pager]),
           builder: (context, _) => TopScroll(
             key: _list,
-            title: const TabTitle('Search'),
+            title: const TabTitle('Search', live: ConnectionTitle.new),
             pinned: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

@@ -16,6 +16,7 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
+import 'package:gramix/ui/features/settings/connection_title.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
 
 class LibraryPage extends ConsumerWidget {
@@ -45,7 +46,7 @@ class LibraryPage extends ConsumerWidget {
 
     return Scaffold(
       body: TopScroll(
-        title: TabTitle('Library'),
+        title: TabTitle('Library', live: ConnectionTitle.new),
         slivers: [
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),

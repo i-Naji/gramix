@@ -423,6 +423,22 @@ void main() {
       return session;
     }
 
+    test('does not wait long without a connection', () async {
+      final session = await start();
+      await session.connect();
+      client.step('authorizationStateReady');
+      await until(() => now().library != null);
+      client
+        ..connection = 'connectionStateConnecting'
+        ..loggingOut = Completer();
+      final time = Stopwatch()..start();
+      final wait = session.signOut();
+      expect(now().trouble, 'Signing out…');
+      expect(await wait.timeout(const Duration(seconds: 8)), isTrue);
+      expect(time.elapsed.inSeconds, inInclusiveRange(2, 5));
+      expect((now().library, now().leaving), (null, false));
+    });
+
     test('is dropped when the next sign in reaches nobody', () async {
       final session = await leave();
       final data = Directory('${folder.path}/session')..createSync();

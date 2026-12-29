@@ -18,6 +18,7 @@ import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/ui/features/find/far_page.dart';
+import 'package:gramix/ui/features/settings/connection_title.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/features/settings/proxy_page.dart';
 import 'package:gramix/ui/app.dart';
@@ -1919,6 +1920,36 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(ProxyPage), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('the status fits in place of large titles', (tester) async {
+    await show(tester, text: 2, size: const Size(320, 568));
+    for (final name in ['Home', 'Chats', 'Search', 'Library']) {
+      await tester.tap(tab(name));
+      await tester.pumpAndSettle();
+      final title = find.ancestor(
+        of: find.byType(ConnectionTitle),
+        matching: name == 'Home'
+            ? find.byType(SizedBox)
+            : find.byType(TabTitle),
+      );
+      final before = tester.getRect(title.first);
+      session.change(
+        (s) => s.copyWith(connection: 'connectionStateConnectingToProxy'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull, reason: name);
+      expect(
+        tester.getRect(find.text('Connecting to proxy…')).right,
+        lessThanOrEqualTo(320),
+      );
+      expect(tester.getRect(title.first), before, reason: name);
+      session.change((s) => s.copyWith(connection: 'connectionStateReady'));
+      await tester.pumpAndSettle();
+    }
     await leave(tester);
   });
 

@@ -36,12 +36,19 @@ class ProxyPage extends ConsumerWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            online ? 'Connected' : 'Not connected',
+            online
+                ? 'Connected'
+                : now.connected
+                ? now.status
+                : 'Not connected',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 26, fontWeight: heavy),
           ),
           Text(
-            [proxy == null ? 'Without a proxy' : proxy.host].join(', '),
+            [
+              proxy == null ? 'Without a proxy' : proxy.host,
+              if (online) now.status,
+            ].join(', '),
             textAlign: TextAlign.center,
             style: TextStyle(color: look.muted, fontSize: 15),
           ),
