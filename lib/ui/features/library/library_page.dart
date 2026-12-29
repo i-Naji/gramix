@@ -17,6 +17,7 @@ import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/settings/connection_title.dart';
+import 'package:gramix/ui/features/settings/settings_page.dart';
 import 'package:gramix/ui/features/shell/shell.dart';
 
 class LibraryPage extends ConsumerWidget {
@@ -46,7 +47,19 @@ class LibraryPage extends ConsumerWidget {
 
     return Scaffold(
       body: TopScroll(
-        title: TabTitle('Library', live: ConnectionTitle.new),
+        title: TabTitle(
+          'Library',
+          live: ConnectionTitle.new,
+          action: IconButton(
+            tooltip: 'Settings',
+            onPressed: () => open(const SettingsPage()),
+            icon: Icon(
+              Icons.settings_outlined,
+              size: 28,
+              color: context.look.accent,
+            ),
+          ),
+        ),
         slivers: [
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),

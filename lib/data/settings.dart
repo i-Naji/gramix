@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/session.dart';
 
@@ -14,8 +15,21 @@ final showPostsProvider = Provider<bool>(
   (ref) => ref.watch(settingsProvider.select((s) => s['posts'] == true)),
 );
 
+/// The small player stays at one row.
+final oneRowProvider = Provider<bool>(
+  (ref) => ref.watch(settingsProvider.select((s) => s['oneRow'] == true)),
+);
+
 final glassProvider = Provider<bool>(
   (ref) => ref.watch(settingsProvider.select((s) => s['glass'] != false)),
+);
+
+final themeModeProvider = Provider<ThemeMode>(
+  (ref) =>
+      ThemeMode.values.asNameMap()[ref.watch(
+        settingsProvider.select((s) => s['theme']),
+      )] ??
+      ThemeMode.system,
 );
 
 String speedKey(int chat) => 'speed $chat';

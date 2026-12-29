@@ -6,6 +6,7 @@ import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/line.dart';
+import 'package:gramix/ui/core/logo.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/press.dart';
@@ -15,7 +16,9 @@ import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/first_search.dart';
 import 'package:gramix/ui/features/library/song_actions.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
+import 'package:gramix/ui/features/settings/connection_title.dart';
 import 'package:gramix/ui/features/settings/proxy_page.dart';
+import 'package:gramix/ui/features/settings/settings_page.dart';
 
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
@@ -48,7 +51,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     return Scaffold(
       body: TopScroll(
         key: _list,
-        title: const Column(children: [_Trouble()]),
+        title: const Column(children: [_Top(), _Trouble()]),
         pinned: ChatFilters(
           value: filter,
           saved: true,
@@ -96,6 +99,57 @@ class _HomePageState extends ConsumerState<HomePage> {
                     playWithin(ref, Within(chat: chat.id), from: latest),
               );
             },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Top extends ConsumerWidget {
+  const _Top();
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final saved = ref
+        .watch(everyChatProvider)
+        .value
+        ?.where((c) => c.chat.kind == ChatKind.saved)
+        .firstOrNull
+        ?.chat;
+    return SizedBox(
+      height: context.fit(60, 56),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ConnectionTitle(GramixName(height: context.fit(40, 36))),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+            ),
+            padding: EdgeInsets.zero,
+            icon: saved == null
+                ? CircleAvatar(
+                    radius: context.fit(21, 18),
+                    backgroundColor: context.look.panel,
+                    child: Icon(
+                      Icons.person_rounded,
+                      color: context.look.muted,
+                    ),
+                  )
+                : ChatArt(
+                    Chat(
+                      saved.id,
+                      '',
+                      kind: ChatKind.person,
+                      photo: saved.photo,
+                    ),
+                    size: context.fit(42, 36),
+                  ),
           ),
         ],
       ),

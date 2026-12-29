@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/session.dart';
+import 'package:gramix/data/settings.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/theme.dart';
@@ -18,6 +19,7 @@ class Gramix extends ConsumerWidget {
     debugShowCheckedModeBanner: false,
     theme: gramixTheme(Brightness.light),
     darkTheme: gramixTheme(),
+    themeMode: ref.watch(themeModeProvider),
     builder: (context, child) => AnnotatedRegion(
       value: statusBar(Theme.brightnessOf(context)),
       child: fitText(context, child!),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:gramix/data/settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
@@ -51,7 +52,7 @@ class PlayerFrameState extends ConsumerState<PlayerFrame>
   /// The small player shrinks while a list is read.
   bool _folded = false;
 
-  bool get _small => _folded;
+  bool get _small => _folded || ref.watch(oneRowProvider);
 
   /// For a new page, which may be too short to scroll.
   void unfold() {
