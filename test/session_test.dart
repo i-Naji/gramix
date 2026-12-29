@@ -1011,6 +1011,27 @@ void main() {
         expect(base.existsSync(), isTrue);
         await session.disconnect();
       });
+
+      test('can be made again', () async {
+        final session = await broken();
+        await until(() => now().stage == SessionStage.ready);
+        await session.replaceLibrary();
+        await until(() => stage() == IndexStage.done);
+        final songs = await now().library!.library.page();
+        expect([for (final s in songs) s.title], ['Song 2', 'Song 1']);
+        await session.disconnect();
+      });
+
+      test('can be made again before there is a connection', () async {
+        opening = Completer();
+        final session = await broken();
+        await until(() => stage() == IndexStage.damaged);
+        await session.replaceLibrary();
+        expect(stage(), IndexStage.idle);
+        opening!.complete();
+        await until(() => stage() == IndexStage.done);
+        await session.disconnect();
+      });
     });
 
     test('a failed sign out keeps it', () async {

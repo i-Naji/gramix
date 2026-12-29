@@ -61,6 +61,8 @@ class ReadySession extends SessionController {
   @override
   Future<bool> signOut() async => out = true;
   @override
+  Future<void> replaceLibrary() async => replaced++;
+  @override
   SessionState build() => SessionState(
     stage: SessionStage.ready,
     connection: 'connectionStateReady',
@@ -296,6 +298,30 @@ void main() {
     expect(page.canPop(), isFalse);
     await leave(tester);
     await old.close();
+  });
+
+  testWidgets('a damaged library says so and asks before it goes', (
+    tester,
+  ) async {
+    await show(tester);
+    expect(find.textContaining('is damaged'), findsNothing);
+    library.failed(
+      SqliteException(extendedResultCode: 11, message: 'malformed'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('is damaged'), findsOneWidget);
+    await tester.tap(find.text('Make a new list'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Likes, playlists'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(session.replaced, 0);
+    await tester.tap(find.text('Make a new list'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Make a new list').last);
+    await tester.pumpAndSettle();
+    expect(session.replaced, 1);
+    await leave(tester);
   });
 
   testWidgets('home shows the newest song of each chat', (tester) async {

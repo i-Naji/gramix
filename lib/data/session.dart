@@ -318,14 +318,19 @@ class SessionController extends Notifier<SessionState> {
 
   /// Null if it can't be opened.
   Future<LibrarySync?> _savedLibrary() async {
-    final library = _sync((await _folders).data);
-    try {
-      await library.library.point();
-      return library;
-    } catch (_) {
-      await library.close();
-      return null;
+    final folder = (await _folders).data;
+    for (var tries = 0; tries < 2; tries++) {
+      final library = _sync(folder);
+      try {
+        await library.library.point();
+        return library;
+      } catch (error) {
+        library.library.failed(error);
+        if (library.library.damaged.value) return library;
+      }
+      await library.close().then((_) {}, onError: (Object _) {});
     }
+    return null;
   }
 
   /// Whether a sign in still waits for its code or password.
@@ -1023,6 +1028,21 @@ class SessionController extends Notifier<SessionState> {
       state = state.copyWith(library: _library ??= _sync(folder));
     }
     _library?.start(client);
+  }
+
+  /// Starts over with an empty library when the file is damaged.
+  Future<void> replaceLibrary() async {
+    final old = _library;
+    if (old == null) return;
+    final folder = (await _folders).data;
+    await old.close();
+    if (_library != old || !ref.mounted) return;
+    _deleteLibrary(folder);
+    final now = _library = _sync(folder);
+    state = state.copyWith(library: now);
+    if (_client case final client? when state.stage == SessionStage.ready) {
+      now.start(client);
+    }
   }
 
   void _deleteLibrary(String folder) {

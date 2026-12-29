@@ -14,7 +14,11 @@ class LibrarySync {
     required this.busy,
     this.downloads,
     this.clock = DateTime.now,
-  });
+  }) {
+    library.damaged.addListener(
+      () => _status.value = (stage: IndexStage.damaged, until: null),
+    );
+  }
   final Library library;
 
   /// Null in builds that can't save songs.
@@ -89,7 +93,7 @@ class LibrarySync {
 
   void look() {
     final indexer = _indexer;
-    if (indexer == null) return;
+    if (indexer == null || library.damaged.value) return;
     _looked = clock();
     unawaited(indexer.run());
     unawaited(findFolders());

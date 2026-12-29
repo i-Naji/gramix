@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart' show compute, listEquals, setEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, compute, listEquals, setEquals;
 import 'package:gramix/data/library/calm.dart';
 import 'package:gramix/data/library/library_db.dart';
 import 'package:gramix/data/library/words.dart';
@@ -109,6 +110,14 @@ class Library {
 
   /// Above this many songs, chats only get their first ones.
   final int room;
+
+  /// The database file is broken.
+  ValueListenable<bool> get damaged => _damaged;
+  final _damaged = ValueNotifier(false);
+
+  void failed(Object error) {
+    if (isDamage(error)) _damaged.value = true;
+  }
 
   /// Posts deleted since the start. A late page may still hold them.
   final _gone = <(int, int)>{};

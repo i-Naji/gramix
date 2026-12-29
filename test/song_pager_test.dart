@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'dart:io';
+
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/library/library.dart';
@@ -34,6 +36,18 @@ void main() {
     await pumpEventQueue();
     return it;
   }
+
+  test('tells when the file is damaged', () async {
+    final folder = await Directory.systemTemp.createTemp('gramix-pager-');
+    addTearDown(() => folder.delete(recursive: true));
+    final file = File('${folder.path}/library.sqlite')
+      ..writeAsStringSync('not a library ' * 2000);
+    library = Library(LibraryDb(NativeDatabase(file)));
+    addTearDown(library.close);
+    final it = await pager();
+    expect(it.songs, isEmpty);
+    expect(library.damaged.value, isTrue);
+  });
 
   test('loads page after page, each once', () async {
     await library.save([for (var i = 0; i < 250; i++) song(i)]);

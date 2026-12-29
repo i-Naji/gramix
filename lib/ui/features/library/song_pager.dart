@@ -194,7 +194,11 @@ class SongPager extends ChangeNotifier {
     _late = asking = false;
     ChatDepth? now;
     if (within.chat case final chat? when ask != null) {
-      now = await library.depthNow(chat);
+      try {
+        now = await library.depthNow(chat);
+      } catch (error) {
+        library.failed(error);
+      }
       if (turn != _turn || _gone) return;
     }
     depth = now;
@@ -336,6 +340,7 @@ class SongPager extends ChangeNotifier {
       if (countChats) await _count(page);
       return page;
     } catch (error) {
+      library.failed(error);
       return [];
     }
   }

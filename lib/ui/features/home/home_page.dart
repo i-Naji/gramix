@@ -5,6 +5,7 @@ import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/empty.dart';
+import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/logo.dart';
 import 'package:gramix/ui/core/look.dart';
@@ -51,7 +52,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     return Scaffold(
       body: TopScroll(
         key: _list,
-        title: const Column(children: [_Top(), _Trouble()]),
+        title: const Column(children: [_Top(), _Trouble(), _Damaged()]),
         pinned: ChatFilters(
           value: filter,
           saved: true,
@@ -180,6 +181,58 @@ class _Trouble extends ConsumerWidget {
           child: const Text('Try again'),
         ),
       ],
+    );
+  }
+}
+
+/// Offers a new library when this one can't be read.
+class _Damaged extends ConsumerWidget {
+  const _Damaged();
+
+  Future<void> _replace(BuildContext context, WidgetRef ref) async {
+    final session = ref.read(sessionProvider.notifier);
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => GlassDialog(
+        title: const Text('Make a new list?'),
+        content: const Text(
+          'Songs come back from your chats. Likes, playlists, the list of '
+          'downloads and what you listened to were only on this phone, and '
+          'will be gone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Make a new list'),
+          ),
+        ],
+      ),
+    );
+    if (yes == true) await session.replaceLibrary();
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sync = ref.watch(sessionProvider.select((s) => s.library));
+    if (sync == null) return const SizedBox.shrink();
+    return ValueListenableBuilder(
+      valueListenable: sync.library.damaged,
+      builder: (context, damaged, _) => !damaged
+          ? const SizedBox.shrink()
+          : _Notice(
+              'The list of songs on this phone is damaged and can\'t be read. '
+              'Your chats and songs in Telegram are fine.',
+              actions: [
+                TextButton(
+                  onPressed: () => _replace(context, ref),
+                  child: const Text('Make a new list'),
+                ),
+              ],
+            ),
     );
   }
 }

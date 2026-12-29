@@ -107,9 +107,11 @@ class Indexer {
       } while ((resumed || _again || !done) && !stopped.isCompleted);
       stage = stopped.isCompleted ? IndexStage.idle : IndexStage.done;
     } catch (error) {
+      // The next connection tries again.
+      library.failed(error);
       if (stopped.isCompleted) stage = IndexStage.idle;
     }
-    _show(stage);
+    _show(library.damaged.value ? IndexStage.damaged : stage);
   }
 
   /// The open chat, which goes first.
