@@ -14,6 +14,8 @@ Future<bool> openLink(Uri link) async {
   return _ask('open', '$link');
 }
 
+Future<bool> pickOutput() => _ask('output');
+
 /// Leaves a folder out of iCloud backups.
 Future<bool> keepOutOfBackup(String folder) => _ask('noBackup', folder);
 

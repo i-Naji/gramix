@@ -263,6 +263,20 @@ class _SongSheet extends ConsumerWidget {
                 done('Added to queue');
               },
             ),
+          if (playing)
+            ListTile(
+              leading: const Icon(Icons.volume_up_outlined),
+              title: const Text('Speaker'),
+              onTap: () async {
+                Navigator.pop(context);
+                if (await pickOutput()) return;
+                sayWith(
+                  messenger,
+                  'This phone has no list of speakers to show.',
+                  wrong: true,
+                );
+              },
+            ),
           if (playing) ...[
             ListTile(
               leading: const Icon(Icons.bedtime_outlined),
