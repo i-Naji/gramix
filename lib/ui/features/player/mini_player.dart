@@ -170,7 +170,13 @@ class MiniFace extends StatelessWidget {
                               label: 'Close the player',
                             ): ?onDismiss,
                           },
-                          child: Line.title(item.title, size: 16),
+                          child: Line.title(
+                            item.title,
+                            size: 16,
+                            moves: leaving == null,
+                            moved: places?.title ?? 0,
+                            onMoved: (to) => places?.title = to,
+                          ),
                         ),
                         _Status(
                           audio,
@@ -340,7 +346,12 @@ class _StatusState extends State<_Status> {
         if (state == SaveState.waiting && part != null) {
           return _wait('Saving ${_mb(part * size)} of ${_mb(size + .0)} MB');
         }
-        return Line(widget.artist);
+        return Line(
+          widget.artist,
+          moves: !widget.copy,
+          moved: widget.places?.artist ?? 0,
+          onMoved: (to) => widget.places?.artist = to,
+        );
       },
     ),
   );

@@ -85,7 +85,13 @@ class ChatHeader extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Line(title, size: name, weight: heavy, color: Colors.white),
+                  Line(
+                    title,
+                    size: name,
+                    weight: heavy,
+                    color: Colors.white,
+                    moves: true,
+                  ),
                   if (open > .6 && both)
                     Row(
                       children: [

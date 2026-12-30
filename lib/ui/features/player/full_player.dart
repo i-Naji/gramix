@@ -150,6 +150,7 @@ class FullPlayer extends StatelessWidget {
                                     size: context.fit(26, 24),
                                     weight: heavy,
                                     color: context.look.text,
+                                    moves: true,
                                   ),
                                   if (hasLargeText(context)) ...[
                                     _Artist(song.artist, onArtist),
@@ -280,7 +281,7 @@ class _Artist extends StatelessWidget {
   final ValueChanged<String>? onTap;
   @override
   Widget build(BuildContext context) {
-    final line = Line(name, size: 16);
+    final line = Line(name, size: 16, moves: true);
     if (name.isEmpty || onTap == null) return line;
     return Semantics(
       button: true,
@@ -332,7 +333,9 @@ class _Header extends ConsumerWidget {
                           children: [
                             Icon(kindIcon(chat.kind), size: 17),
                             const SizedBox(width: 6),
-                            Flexible(child: Line.title(chat.title)),
+                            Flexible(
+                              child: Line.title(chat.title, moves: true),
+                            ),
                             const Icon(Icons.chevron_right_rounded, size: 19),
                           ],
                         ),

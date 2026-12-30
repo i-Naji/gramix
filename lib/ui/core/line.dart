@@ -30,6 +30,9 @@ class Line extends StatelessWidget {
     this.weight,
     this.color,
     this.lines = 1,
+    this.moves = false,
+    this.moved = 0,
+    this.onMoved,
   }) : _title = false;
   const Line.title(
     this.text, {
@@ -37,6 +40,9 @@ class Line extends StatelessWidget {
     this.size = 15,
     this.color,
     this.lines = 1,
+    this.moves = false,
+    this.moved = 0,
+    this.onMoved,
   }) : weight = null,
        _title = true;
   final String text;
@@ -46,6 +52,11 @@ class Line extends StatelessWidget {
 
   final int? lines;
 
+  final bool moves;
+
+  /// [onMoved] of one line can drive [moved] of a copy.
+  final double moved;
+  final ValueChanged<double>? onMoved;
   final bool _title;
 
   @override
@@ -77,7 +88,18 @@ class Line extends StatelessWidget {
       ),
     );
     if (lines != 1) return words;
-    return FadeLine(direction: direction, child: words);
+    return moves
+        ? MovingLine(
+            text: text,
+            direction: direction,
+            onMoved: onMoved,
+            child: words,
+          )
+        : FadeLine(
+            direction: direction,
+            moved: moved == 0 ? null : AlwaysStoppedAnimation(moved),
+            child: words,
+          );
   }
 }
 

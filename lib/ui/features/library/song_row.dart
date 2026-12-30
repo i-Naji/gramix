@@ -69,6 +69,7 @@ class SongRow extends ConsumerWidget {
                     song.title,
                     size: 16,
                     color: on ? look.accent : null,
+                    moves: on,
                   ),
                   Row(
                     children: [

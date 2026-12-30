@@ -80,11 +80,57 @@ void main() {
     });
   }
 
+  testWidgets('a short name costs nothing extra', (tester) async {
+    await show(tester, const Line.title('Sea', moves: true));
+    expect(line(tester).hidden, 0);
+    expect(line(tester), isNot(_soft));
+    await tester.pump(const Duration(seconds: 5));
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
   testWidgets('a name in a list stays where it is', (tester) async {
     await show(tester, const Line.title(_long));
     await tester.pump(const Duration(seconds: 5));
     expect(tester.hasRunningAnimations, isFalse);
     expect(line(tester).shift, 0);
+  });
+
+  testWidgets('the name of what plays goes by, and rests', (tester) async {
+    await show(tester, const Line.title(_long, moves: true));
+    await tester.pump(const Duration(seconds: 1));
+    expect(line(tester).shift, 0);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 1));
+    expect(line(tester).shift, greaterThan(0));
+    await tester.pumpAndSettle();
+    expect(line(tester).shift, 0);
+  });
+
+  testWidgets('it stops after a few rounds', (tester) async {
+    await show(tester, const Line.title(_long, moves: true));
+    var rounds = 0;
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 6));
+      if (tester.hasRunningAnimations) rounds++;
+      await tester.pumpAndSettle();
+    }
+    expect(rounds, 3);
+  });
+
+  testWidgets('another name starts over', (tester) async {
+    await show(tester, const Line.title(_long, moves: true));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
+    expect(line(tester).shift, greaterThan(0));
+    await show(tester, const Line.title('$_long too', moves: true));
+    await tester.pump();
+    expect(line(tester).shift, 0);
+  });
+
+  testWidgets('nothing moves for people who turned that off', (tester) async {
+    await show(tester, const Line.title(_long, moves: true), still: true);
+    await tester.pump(const Duration(seconds: 6));
+    expect(tester.hasRunningAnimations, isFalse);
   });
 
   testWidgets('a Persian name fades on the left', (tester) async {
@@ -117,6 +163,24 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a copy stands where the moving one is', (tester) async {
+    var at = 0.0;
+    await show(
+      tester,
+      Line.title(_long, moves: true, onMoved: (to) => at = to),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
+    final shift = line(tester).shift;
+    expect(shift, greaterThan(0));
+    await show(tester, Line.title(_long, moved: at));
+    expect(line(tester).shift, moreOrLessEquals(shift));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
+    expect(line(tester).shift, moreOrLessEquals(shift));
+    expect(tester.hasRunningAnimations, isFalse);
   });
 
   testWidgets('a line break of any kind is a space', (tester) async {

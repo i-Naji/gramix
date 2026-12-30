@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -20,16 +21,20 @@ class FadeLine extends SingleChildRenderObjectWidget {
   final ValueChanged<double>? onHidden;
 
   @override
-  RenderFadeLine createRenderObject(BuildContext context) => RenderFadeLine();
+  RenderFadeLine createRenderObject(BuildContext context) =>
+      RenderFadeLine(direction, moved, onHidden);
 
   @override
   void updateRenderObject(BuildContext context, RenderFadeLine renderObject) =>
       renderObject
         ..direction = direction
+        ..moved = moved
         ..onHidden = onHidden;
 }
 
 class RenderFadeLine extends RenderProxyBox {
+  RenderFadeLine(this._direction, this._moved, this.onHidden);
+
   static const _soft = 28.0;
 
   /// The gap before the text starts again.
@@ -37,18 +42,46 @@ class RenderFadeLine extends RenderProxyBox {
 
   ValueChanged<double>? onHidden;
 
+  TextDirection _direction;
   set direction(TextDirection to) {
+    if (to == _direction) return;
+    _direction = to;
     markNeedsPaint();
+  }
+
+  Animation<double>? _moved;
+  set moved(Animation<double>? to) {
+    if (to == _moved) return;
+    if (attached) {
+      _moved?.removeListener(markNeedsPaint);
+      to?.addListener(markNeedsPaint);
+    }
+    _moved = to;
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _moved?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _moved?.removeListener(markNeedsPaint);
+    super.detach();
   }
 
   double _hidden = 0;
 
   double get hidden => _hidden;
 
-  double get shift => _hidden == 0 ? 0 : (0) * (child!.size.width + gap);
+  double get shift =>
+      _hidden == 0 ? 0 : (_moved?.value ?? 0) * (child!.size.width + gap);
 
   /// A right-to-left line that is too long ends on the left.
-  double get start => _hidden > 0 ? -_hidden : 0;
+  double get start =>
+      _hidden > 0 && _direction == TextDirection.rtl ? -_hidden : 0;
 
   static BoxConstraints _free(BoxConstraints room) =>
       BoxConstraints(minHeight: room.minHeight, maxHeight: room.maxHeight);
@@ -98,8 +131,9 @@ class RenderFadeLine extends RenderProxyBox {
     final line = child!;
     if (_hidden == 0) return context.paintChild(line, offset);
     final box = offset & size;
+    final rtl = _direction == TextDirection.rtl;
     final gone = shift, round = line.size.width + gap;
-    final way = -1.0;
+    final way = rtl ? 1.0 : -1.0;
     // Persian marks reach over and under the line, so only cut the ends.
     final room = Rect.fromLTRB(
       box.left,
@@ -128,8 +162,8 @@ class RenderFadeLine extends RenderProxyBox {
         Paint()
           ..blendMode = BlendMode.dstIn
           ..shader = LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
+            begin: rtl ? Alignment.centerRight : Alignment.centerLeft,
+            end: rtl ? Alignment.centerLeft : Alignment.centerRight,
             colors: colors,
             stops: [0, soft, 1 - soft, 1],
           ).createShader(box),
@@ -143,4 +177,104 @@ class RenderFadeLine extends RenderProxyBox {
     super.debugFillProperties(properties);
     properties.add(DoubleProperty('hidden', hidden));
   }
+}
+
+/// A [FadeLine] that moves when it is too long.
+class MovingLine extends StatefulWidget {
+  const MovingLine({
+    super.key,
+    required this.text,
+    required this.direction,
+    this.onMoved,
+    required this.child,
+  });
+  final ValueChanged<double>? onMoved;
+
+  final String text;
+  final TextDirection direction;
+  final Widget child;
+  @override
+  State<MovingLine> createState() => _MovingLineState();
+}
+
+class _MovingLineState extends State<MovingLine>
+    with SingleTickerProviderStateMixin {
+  static const _rest = Duration(seconds: 2);
+  static const _rounds = 3;
+
+  /// Pixels per second.
+  static const _speed = 40;
+
+  late final _moved = AnimationController(vsync: this);
+  final _line = GlobalKey();
+  Timer? _wait;
+  int _left = _rounds;
+  bool _still = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _moved.addListener(() => widget.onMoved?.call(_moved.value));
+    _moved.addStatusListener((status) {
+      if (status != AnimationStatus.completed) return;
+      _moved.value = 0;
+      _left--;
+      _next();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final still = MediaQuery.disableAnimationsOf(context);
+    if (still == _still) return;
+    _still = still;
+    _restart();
+  }
+
+  @override
+  void didUpdateWidget(MovingLine old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _restart();
+  }
+
+  @override
+  void dispose() {
+    _wait?.cancel();
+    _moved.dispose();
+    super.dispose();
+  }
+
+  void _restart() {
+    _left = _rounds;
+    _moved.value = 0;
+    _next();
+  }
+
+  void _next() {
+    _wait?.cancel();
+    if (_still || _left == 0) return;
+    _wait = Timer(_rest, () {
+      final line = _line.currentContext?.findRenderObject() as RenderFadeLine?;
+      if (line == null || !line.hasSize || line.hidden == 0) return;
+      final round = line.child!.size.width + RenderFadeLine.gap;
+      _moved
+        ..duration = Duration(milliseconds: (round / _speed * 1000).round())
+        ..forward(from: 0);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: FadeLine(
+      key: _line,
+      direction: widget.direction,
+      moved: _moved,
+      // Called during layout, when nothing may change yet.
+      onHidden: (_) => scheduleMicrotask(() {
+        if (mounted) _restart();
+      }),
+      child: widget.child,
+    ),
+  );
 }
