@@ -26,6 +26,7 @@ import 'package:gramix/ui/app.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/theme.dart';
+import 'package:gramix/ui/core/top.dart';
 import 'package:gramix/ui/features/library/song_row.dart';
 import 'package:gramix/ui/features/library/song_page.dart';
 import 'package:gramix/ui/features/player/full_player.dart';
@@ -2293,5 +2294,556 @@ void main() {
     await wait(tester);
     expect(find.text('Undo'), findsNothing);
     await leave(tester);
+  });
+
+  testWidgets('a search without a result fits a short queue', (tester) async {
+    await openQueue(tester);
+    tester.view.physicalSize = const Size(320, 568) * 2;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 520);
+    await tester.tap(find.byTooltip('Search the queue'));
+    await wait(tester);
+    await tester.enterText(find.byType(TextField), 'nothing like it');
+    await wait(tester);
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Clear search'));
+    await wait(tester);
+    await tester.tap(find.text('Clear search'));
+    await wait(tester);
+    expect(find.text('No matches'), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('the queue shows what you added apart from the list', (
+    tester,
+  ) async {
+    await openQueue(tester);
+    expect(find.text('Up next'), findsOneWidget);
+    expect(find.text('Added by you'), findsNothing);
+    await tester.runAsync(() async {
+      await audio.addLast(playable(() => client, song(8, title: 'Pine')));
+      await audio.addLast(playable(() => client, song(9, title: 'Moon')));
+    });
+    await wait(tester);
+    double top(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(top('Added by you'), lessThan(top('Pine')));
+    expect(top('Pine'), lessThan(top('Moon')));
+    expect(top('Moon'), lessThan(top('Rest of the list')));
+    expect(top('Rest of the list'), lessThan(top('Song 1')));
+
+    Future<void> drag(String text, double by) async {
+      final handle = find.descendant(
+        of: find.ancestor(
+          of: find.text(text),
+          matching: find.byType(Dismissible),
+        ),
+        matching: find.byIcon(Icons.drag_handle_rounded),
+      );
+      final finger = await tester.startGesture(tester.getCenter(handle));
+      await tester.pump(const Duration(milliseconds: 50));
+      for (var i = 0; i < 10; i++) {
+        await finger.moveBy(Offset(0, by / 10));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await wait(tester);
+      await finger.up();
+      await wait(tester);
+    }
+
+    List<String> waiting() => [
+      for (final e in audio.playQueue.value.waiting) e.item.song.title,
+    ];
+    await drag('Song 1', top('Pine') - top('Song 1') - 10);
+    expect(waiting(), ['Song 1', 'Pine', 'Moon']);
+    await drag('Moon', top('Song 2') - top('Moon') + 10);
+    expect(waiting(), ['Song 1', 'Pine']);
+    expect(queued(), ['Song 0', 'Song 1', 'Pine', 'Song 2', 'Moon', 'Song 3']);
+
+    await tester.tap(find.text('Clear').first);
+    await wait(tester);
+    expect(queued(), ['Song 0', 'Song 2', 'Moon', 'Song 3']);
+    expect(find.text('Added by you'), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('a search in your likes goes on in the same order', (
+    tester,
+  ) async {
+    await show(tester);
+    for (final (at, i) in [3, 2, 1].indexed) {
+      await library.like(song(i), true, at: at);
+    }
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'song');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Filter songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Liked songs').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show songs'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SongRow).first);
+    await wait(tester);
+    expect(
+      [for (final e in audio.playQueue.value.entries) e.item.song.messageId],
+      [1, 2, 3],
+    );
+    await leave(tester);
+  });
+
+  testWidgets('the search can be narrowed down', (tester) async {
+    await show(
+      tester,
+      songs: [
+        song(1, title: 'Short wave', duration: 100),
+        song(2, title: 'Long wave', duration: 4000),
+        song(3, chat: 2, title: 'Other wave', duration: 5000),
+      ],
+    );
+    await library.saveFolders([
+      (id: 5, name: 'Mine', chats: [1]),
+    ]);
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Filter songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Over 20 min'));
+    await tester.tap(find.text('Mine').last);
+    await tester.pump();
+    await tester.tap(find.text('Show songs'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongRow), findsOneWidget);
+    expect(find.text('Long wave'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'short');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('No songs fit'), findsOneWidget);
+    await tester.tap(find.text('Clear filters').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Short wave'), findsOneWidget);
+    await leave(tester);
+  });
+
+  testWidgets('an open search follows what changes', (tester) async {
+    await show(
+      tester,
+      songs: [
+        song(1, title: 'Open wave'),
+        song(2, chat: 2, title: 'Hidden wave'),
+      ],
+    );
+    await library.saveArchive([2]);
+    await library.hideArchive(false);
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'wave');
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
+    expect(find.text('Hidden wave').hitTestable(), findsOneWidget);
+    await library.hideArchive(true);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('Open wave').hitTestable(), findsOneWidget);
+    expect(find.text('Hidden wave').hitTestable(), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('hiding the archive reaches a search that is scrolled', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      songs: [
+        song(500, title: 'Open wave'),
+        for (var i = 0; i < 60; i++) song(i, chat: 2, title: 'Hidden wave $i'),
+      ],
+    );
+    await library.saveArchive([2]);
+    await library.hideArchive(false);
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Pill, 'Songs'));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byType(CustomScrollView).hitTestable(),
+      const Offset(0, -1500),
+    );
+    await tester.pumpAndSettle();
+    await library.hideArchive(true);
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+    expect(find.text('Open wave').hitTestable(), findsOneWidget);
+    expect(find.textContaining('Hidden wave').hitTestable(), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('a chat archived meanwhile leaves a search that is scrolled', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      songs: [
+        song(500, title: 'Open wave'),
+        for (var i = 0; i < 60; i++) song(i, chat: 2, title: 'Hidden wave $i'),
+      ],
+    );
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Pill, 'Songs'));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byType(CustomScrollView).hitTestable(),
+      const Offset(0, -1500),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Hidden wave').hitTestable(), findsWidgets);
+    await library.saveArchive([2]);
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+    expect(find.text('Open wave').hitTestable(), findsOneWidget);
+    expect(find.textContaining('Hidden wave').hitTestable(), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('a search that led to a song is kept', (tester) async {
+    await show(tester);
+    await tester.tap(tab('Search'));
+    await tester.pumpAndSettle();
+    expect(find.text('Recent searches'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'song 3');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SongRow).first);
+    await wait(tester);
+    await tester.enterText(find.byType(TextField), '');
+    await wait(tester);
+    expect(find.text('Recent searches'), findsOneWidget);
+    await tester.tap(find.widgetWithText(Pill, 'song 3'));
+    await wait(tester);
+    expect(find.text('Song 3').hitTestable(), findsWidgets);
+    expect(find.text('Song 2'), findsNothing);
+    await leave(tester);
+  });
+
+  testWidgets('archived chats are out of sight, but not gone', (tester) async {
+    await show(
+      tester,
+      songs: [
+        song(1, title: 'Open one'),
+        song(2, chat: 2, title: 'Hidden one'),
+      ],
+    );
+    expect(find.text('Hidden one'), findsOneWidget);
+    await library.saveArchive([2]);
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    expect(find.text('Hidden one'), findsNothing);
+    expect(find.text('Open one'), findsOneWidget);
+    await tester.tap(tab('Chats'));
+    await tester.pumpAndSettle();
+    expect(find.text('Friends'), findsNothing);
+    await tester.tap(find.text('1 chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Night Tapes').hitTestable(), findsNothing);
+    await tester.tap(find.text('Friends'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hidden one').hitTestable(), findsOneWidget);
+
+    await library.hideArchive(false);
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    await tester.tap(tab('Home'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hidden one').hitTestable(), findsOneWidget);
+    await leave(tester);
+  });
+
+  group('searching all of Telegram', () {
+    const far = -1000000000007;
+    Json audioPost(int id, String title) => {
+      'id': id,
+      'chat_id': far,
+      'date': id,
+      'content': {
+        '@type': 'messageAudio',
+        'audio': {
+          'title': title,
+          'duration': 60,
+          'mime_type': 'audio/mpeg',
+          'audio': {
+            'id': id,
+            'size': 9,
+            'remote': {'id': 'r$id', 'unique_id': 'f$id'},
+          },
+        },
+      },
+    };
+
+    Future<void> open(WidgetTester tester, {double text = 1}) async {
+      await show(tester, text: text);
+      client
+        ..answers['searchPublicChats'] = ((_) => {
+          'chat_ids': [far],
+        })
+        ..answers['getChatSimilarChats'] = ((_) => {
+          'chat_ids': [far - 1],
+        })
+        ..answers['getChat'] = ((r) => {
+          'id': r['chat_id'],
+          'title': r['chat_id'] == far ? 'Far Radio' : 'Near Radio',
+          'type': {
+            '@type': 'chatTypeSupergroup',
+            'supergroup_id': 7,
+            'is_channel': true,
+          },
+        })
+        ..answers['getSupergroup'] = ((_) => {
+          'member_count': 12400,
+          'status': {'@type': 'chatMemberStatusLeft'},
+        })
+        ..history[far] = {
+          0: (
+            songs: [
+              for (var i = 3; i > 0; i--)
+                song(i, chat: far, title: 'Wave $i', unique: 'w$i'),
+            ],
+            next: 0,
+            total: null,
+          ),
+        };
+      await tester.tap(tab('Search'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Telegram'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Telegram'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> type(WidgetTester tester, String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a channel says how many songs it has before you open it', (
+      tester,
+    ) async {
+      await open(tester);
+      client.answers['searchPublicChats'] = (_) => {
+        'chat_ids': [far - 1, far],
+      };
+      client.answers['getChatMessageCount'] = (r) => {
+        'count': r['chat_id'] == far ? 1292 : 0,
+      };
+      await type(tester, 'radio');
+      expect(find.text('Channel, 1,292 songs, 12.4K subscribers'), findsOne);
+      expect(find.text('Near Radio'), findsNothing);
+      await tester.tap(find.text('Show all 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('Channel, no songs, 12.4K subscribers'), findsOne);
+      expect(
+        tester.getTopLeft(find.text('Near Radio')).dy,
+        greaterThan(tester.getTopLeft(find.text('Far Radio')).dy),
+      );
+      await leave(tester);
+    });
+
+    testWidgets('a short name says why there are no channels', (tester) async {
+      await open(tester);
+      client.answers['searchPublicChats'] = (_) => {'chat_ids': <int>[]};
+      await type(tester, 'ebi');
+      expect(
+        find.text('Type at least 4 letters to find channels.'),
+        findsOneWidget,
+      );
+      await leave(tester);
+    });
+
+    testWidgets('a mix has the songs far above the first one, too', (
+      tester,
+    ) async {
+      await open(tester);
+      client.history[far] = {
+        0: (
+          songs: [
+            for (var i = 300; i > 0; i--)
+              song(i, chat: far, title: 'Wave $i', unique: 'w$i'),
+          ],
+          next: 0,
+          total: null,
+        ),
+      };
+      await type(tester, 'radio');
+      await tester.tap(find.text('Far Radio'));
+      await tester.pumpAndSettle();
+      final list = tester
+          .state<ScrollableState>(find.byType(Scrollable).last)
+          .position;
+      list.jumpTo(list.maxScrollExtent - 1200);
+      await tester.pumpAndSettle();
+      await audio.setShuffleMode(.all);
+      await tester.tap(find.byType(SongRow).at(3));
+      await wait(tester);
+      expect(queued(), hasLength(300));
+      await leave(tester);
+    });
+
+    testWidgets('opens a channel, plays it and joins it', (tester) async {
+      await open(tester);
+      await type(tester, 'radio');
+      expect(find.text('Channel, 12.4K subscribers'), findsOneWidget);
+      await tester.tap(find.text('Far Radio'));
+      await tester.pumpAndSettle();
+      expect(find.text('Wave 2'), findsOneWidget);
+      await tester.tap(find.text('Wave 2'));
+      await wait(tester);
+      expect(queued(), ['Wave 3', 'Wave 2', 'Wave 1']);
+      expect(client.asked('joinChat'), isEmpty);
+
+      client.answers['joinChat'] = (_) => {'@type': 'chatJoinResultSuccess'};
+      await tester.tap(find.text('Join channel'));
+      await wait(tester);
+      expect(client.asked('joinChat').single['chat_id'], far);
+      expect(find.text('Joined'), findsOneWidget);
+      expect(await library.unfinished(), [(id: far, from: 0)]);
+      await leave(tester);
+    });
+
+    testWidgets('never spends a search on the words before', (tester) async {
+      await open(tester);
+      await type(tester, 'radio');
+      await tester.enterText(find.byType(TextField), 'waves');
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.ensureVisible(find.text('Search all public posts'));
+      await tester.tap(find.text('Search all public posts'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(client.asked('searchPublicPosts'), isEmpty);
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      await leave(tester);
+    });
+
+    testWidgets('likes a song of a channel you are not in', (tester) async {
+      await open(tester);
+      await type(tester, 'radio');
+      await tester.tap(find.text('Far Radio'));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Wave 2'));
+      await wait(tester);
+      expect(find.text('Found in 1 chat'), findsOneWidget);
+      await tester.tap(find.byTooltip('Like'));
+      await wait(tester);
+      final liked = await library.page(within: const Within(liked: true));
+      expect(liked.single.title, 'Wave 2');
+      expect((await library.copies('w2')).single.chat.title, 'Far Radio');
+      await leave(tester);
+    });
+
+    testWidgets('shows channels like this one', (tester) async {
+      await open(tester);
+      await type(tester, 'radio');
+      await tester.tap(find.text('Far Radio'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Similar channels'));
+      await tester.pumpAndSettle();
+      expect(find.text('Near Radio'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('searches posts only when told to, and never pays', (
+      tester,
+    ) async {
+      await open(tester);
+      client.answers['searchPublicPosts'] = (_) => {
+        'messages': [audioPost(5, 'Lost Tape')],
+        'next_offset': '',
+        'search_limits': {
+          'remaining_free_query_count': 2,
+          'next_free_query_in': 0,
+          'is_current_query_free': true,
+        },
+        'are_limits_exceeded': false,
+      };
+      await type(tester, 'tape');
+      expect(client.asked('searchPublicPosts'), isEmpty);
+      await tester.tap(find.text('Search all public posts'));
+      await tester.pumpAndSettle();
+      expect(client.asked('searchPublicPosts').single['star_count'], 0);
+      expect(find.text('Lost Tape'), findsOneWidget);
+      expect(find.text('You have 2 free searches left today.'), findsOneWidget);
+      await type(tester, 'tapes');
+      expect(find.text('Lost Tape'), findsNothing);
+      await leave(tester);
+    });
+
+    testWidgets('says when the free searches are used up', (tester) async {
+      await open(tester);
+      client
+        ..answers['searchPublicPosts'] = ((_) => {
+          'messages': <Json>[],
+          'next_offset': '',
+          'are_limits_exceeded': true,
+        })
+        ..answers['getPublicPostSearchLimits'] = ((_) => {
+          'remaining_free_query_count': 0,
+          'next_free_query_in': 3600,
+          'star_count': 10,
+          'is_current_query_free': false,
+        });
+      await type(tester, 'tape');
+      await tester.tap(find.text('Search all public posts'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('The next one is at'), findsOneWidget);
+      expect(find.text('Search all public posts'), findsNothing);
+      await leave(tester);
+    });
+
+    group('together with your own', () {
+      Future<void> mix(WidgetTester tester) async {
+        await open(tester);
+        final twin = audioPost(6, 'Song 1');
+        twin['content']['audio']['audio']['remote']['unique_id'] = 'u1-1';
+        client.answers['searchMessages'] = (_) => {
+          'messages': [audioPost(5, 'Lost Tape'), twin],
+        };
+        await tester.ensureVisible(find.widgetWithText(Pill, 'All'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(Pill, 'All'));
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('shows the phone at once and Telegram below it', (
+        tester,
+      ) async {
+        await mix(tester);
+        await tester.enterText(find.byType(TextField), 'song');
+        await tester.pump(searchPause);
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(find.text('Song 4'), findsOneWidget);
+        expect(find.text('Looking on Telegram…'), findsOneWidget);
+        expect(client.asked('searchMessages'), isEmpty);
+        expect(find.byKey(const ValueKey('busy')), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pumpAndSettle();
+        expect(client.asked('searchMessages').single['query'], 'song');
+        expect(find.text('Looking on Telegram…'), findsNothing);
+        expect(find.byKey(const ValueKey('busy')), findsNothing);
+        expect(find.text('More from your chats'), findsOneWidget);
+        expect(find.text('Lost Tape'), findsOneWidget);
+        expect(find.text('Song 1'), findsOneWidget);
+        await leave(tester);
+      });
+
+      testWidgets('says that it only knows the phone', (tester) async {
+        await mix(tester);
+        session.change((s) => s.copyWith(stage: SessionStage.offline));
+        await type(tester, 'song 3');
+        expect(find.text('Song 3'), findsOneWidget);
+        expect(
+          find.textContaining('These are from your phone'),
+          findsOneWidget,
+        );
+        await type(tester, 'xyz');
+        expect(find.text('No matches'), findsOneWidget);
+        await leave(tester);
+      });
+    });
   });
 }
