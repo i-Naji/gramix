@@ -332,7 +332,7 @@ class Telegram implements TelegramClient {
     try {
       await loadChat(call, chatId);
       final chat = await call({'@type': 'getChat', 'chat_id': chatId});
-      return Covers(call).download(chat['photo']?['big']?['id'] as int?);
+      return await Covers(call).download(chat['photo']?['big']?['id'] as int?);
     } catch (_) {
       return null;
     }
