@@ -9,10 +9,50 @@ import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/core/look.dart';
+import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/library/saving.dart';
 import 'package:gramix/ui/features/settings/proxy_page.dart';
+
+enum _Leave { now, afterBackup }
+
+/// Stays open until the backup is sent, so nothing changes meanwhile.
+class _Sending extends StatefulWidget {
+  const _Sending(this.backUp);
+  final Future<void> Function() backUp;
+  @override
+  State<_Sending> createState() => _SendingState();
+}
+
+class _SendingState extends State<_Sending> {
+  @override
+  void initState() {
+    super.initState();
+    widget.backUp().then((_) => _close(true), onError: _close);
+  }
+
+  void _close(Object how) {
+    if (mounted && ModalRoute.of(context)!.isCurrent) {
+      Navigator.pop(context, how);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => GlassDialog(
+    title: const Text('Sending your backup'),
+    content: const Padding(
+      padding: EdgeInsets.symmetric(vertical: 8),
+      child: LinearProgressIndicator(),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+    ],
+  );
+}
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -21,7 +61,15 @@ class SettingsPage extends ConsumerWidget {
     final session = ref.read(sessionProvider.notifier);
     final offline = session.client == null;
     final keeps = ref.read(downloadsProvider)?.keepsFiles ?? false;
-    final yes = await showDialog<bool>(
+    final library = ref.read(libraryProvider);
+    var loses = false;
+    try {
+      loses = !offline && (await library?.songsInUse() ?? const []).isNotEmpty;
+    } catch (_) {
+      // A damaged library can't be backed up, but you can still sign out.
+    }
+    if (!context.mounted) return;
+    final how = await showDialog<_Leave>(
       context: context,
       builder: (context) => GlassDialog(
         title: const Text('Sign out of Telegram?'),
@@ -40,13 +88,33 @@ class SettingsPage extends ConsumerWidget {
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(context, _Leave.now),
             child: const Text('Sign out'),
           ),
+          if (loses)
+            TextButton(
+              onPressed: () => Navigator.pop(context, _Leave.afterBackup),
+              child: const Text('Back up and sign out'),
+            ),
         ],
       ),
     );
-    if (yes ?? false) await session.signOut();
+    if (how == null) return;
+    if (how == _Leave.afterBackup) {
+      if (!context.mounted) return;
+      final sent = await showDialog<Object>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _Sending(session.backUp),
+      );
+      if (sent != true) {
+        if (sent != null && context.mounted) {
+          say(context, describe(sent), wrong: true);
+        }
+        return;
+      }
+    }
+    await session.signOut();
   }
 
   @override
@@ -221,6 +289,7 @@ class SongsPage extends ConsumerWidget {
             ),
           ],
         ),
+      if (sync != null) const _Backup(),
       const SizedBox(height: 26),
       const Heading('Chats with all songs'),
       if (big.isEmpty)
@@ -242,6 +311,83 @@ class SongsPage extends ConsumerWidget {
           ],
         ),
     ]);
+  }
+}
+
+/// Backs up likes and playlists to Telegram.
+class _Backup extends ConsumerStatefulWidget {
+  const _Backup();
+  @override
+  ConsumerState<_Backup> createState() => _BackupState();
+}
+
+class _BackupState extends ConsumerState<_Backup> {
+  String? _doing;
+
+  Future<void> _do(String what, Future<String?> Function() task) async {
+    setState(() => _doing = what);
+    try {
+      final done = await task();
+      if (mounted && done != null) say(context, done);
+    } catch (error) {
+      if (mounted) say(context, describe(error), wrong: true);
+    } finally {
+      if (mounted) setState(() => _doing = null);
+    }
+  }
+
+  Future<String?> _restore() async {
+    if (!mounted) return null;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => GlassDialog(
+        title: const Text('Restore your backup?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return null;
+    return 'Your likes and playlists are back';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    GroupRow row(IconData icon, String name, Future<String?> Function() task) =>
+        GroupRow(
+          icon: icon,
+          title: name,
+          opens: false,
+          detail: _doing == name ? 'Working…' : null,
+          onTap: _doing == null ? () => _do(name, task) : null,
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 26),
+        const Heading('Likes and playlists'),
+        RowGroup(
+          children: [
+            row(Icons.cloud_upload_outlined, 'Back up', () async {
+              await ref.read(sessionProvider.notifier).backUp();
+              return 'Saved in your Saved Messages';
+            }),
+            row(Icons.settings_backup_restore_rounded, 'Restore', _restore),
+          ],
+        ),
+        const Hint(
+          'They are only on this phone. A backup is a file in your Saved '
+          'Messages, for a new phone or after a new install.',
+        ),
+      ],
+    );
   }
 }
 

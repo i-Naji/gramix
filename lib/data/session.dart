@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gramix/data/library/backup.dart';
 import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/embedded_cover.dart';
 import 'package:gramix/data/library/far_list.dart';
@@ -609,6 +610,23 @@ class SessionController extends Notifier<SessionState> {
       }
     }
   }
+
+  /// Sends your likes and playlists to your Saved Messages.
+  Future<void> backUp() {
+    final before = _backingUp;
+    final done = () async {
+      await before;
+      final client = await _online(), folder = (await _folders).cache;
+      await sendBackup(client, _openSongs, folder);
+    }();
+    _backingUp = done.then((_) {}, onError: (Object _) {});
+    return done;
+  }
+
+  Future<void>? _backingUp;
+
+  Library get _openSongs =>
+      songs ?? (throw const Problem('Your songs are not open yet.'));
 
   /// Without a connection the account only leaves this phone.
   Future<bool> signOut() => run(now: true, over: true, () async {

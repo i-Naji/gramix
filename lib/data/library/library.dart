@@ -360,6 +360,26 @@ class Library {
     return row == null ? null : _chat(row);
   }
 
+  Future<bool> isStranger(int chat) async =>
+      (await _chatRow(chat))?.older == _stranger;
+
+  /// Every post with a song that is liked or in a playlist, newest first.
+  Future<List<Song>> songsInUse() async {
+    final find = db.select(db.songs)
+      ..where(
+        (_) => const CustomExpression<bool>(
+          'unique_id IN (SELECT file FROM likes '
+          'UNION SELECT file FROM playlist_songs)',
+        ),
+      )
+      // Saved songs whose post is gone have a negative id.
+      ..orderBy([
+        (s) => OrderingTerm.desc(s.message.isBiggerThanValue(0)),
+        (s) => OrderingTerm.desc(s.date),
+      ]);
+    return [for (final row in await find.get()) _song(row)];
+  }
+
   Future<void> describe(Chat chat) =>
       (db.update(db.chats)..where((c) => c.id.equals(chat.id))).write(
         ChatsCompanion(

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/ui/core/logo.dart';
+import 'package:gramix/data/library/backup.dart';
 import 'package:gramix/data/library/downloads.dart';
 import 'package:gramix/data/library/indexer.dart';
 import 'package:gramix/data/library/library.dart';
@@ -54,8 +55,16 @@ class ReadySession extends SessionController {
   bool held = false;
   void change(SessionState Function(SessionState) to) => state = to(state);
   int replaced = 0, backups = 0;
+  FoundBackup? backup;
   Completer<void>? sending;
   Object? wrong;
+  final restored = <Json>[];
+  @override
+  Future<void> backUp() async {
+    await sending?.future;
+    if (wrong != null) throw wrong!;
+    backups++;
+  }
 
   bool out = false;
   @override
@@ -78,6 +87,8 @@ class _FixedSync extends LibrarySync {
 
 class _BrokenLibrary extends Library {
   _BrokenLibrary(super.db);
+  @override
+  Future<List<Song>> songsInUse() async => throw Exception('damaged');
 }
 
 class _SlowLibrary extends Library {
@@ -2085,6 +2096,42 @@ void main() {
     await tester.tap(find.byTooltip('Settings').last);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('likes and playlists can be backed up and restored', (
+    tester,
+  ) async {
+    await show(tester);
+    await openSettings(tester);
+    await tester.tap(find.text('Songs').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Restore'));
+    await tester.tap(find.text('Back up'));
+    await wait(tester);
+    expect(session.backups, 1);
+    expect(find.text('Saved in your Saved Messages'), findsOneWidget);
+    await tester.tap(find.text('Restore'));
+    await wait(tester);
+    expect(find.textContaining('no backup'), findsOneWidget);
+    session.backup = (
+      date: DateTime(2026, 12, 30).millisecondsSinceEpoch ~/ 1000,
+      kept: {
+        'likes': [1, 2],
+        'playlists': [1],
+      },
+    );
+    await tester.tap(find.text('Restore'));
+    await wait(tester);
+    expect(find.textContaining('2 liked songs and 1 playlist'), findsOneWidget);
+    expect(session.restored, isEmpty);
+    await tester.tap(find.text('Restore').last);
+    await wait(tester);
+    expect(session.restored, hasLength(1));
+    session.wrong = const Problem('No room.');
+    await tester.tap(find.text('Back up'));
+    await wait(tester);
+    expect(find.text('No room.'), findsOneWidget);
+    await leave(tester);
+  });
 
   testWidgets('a sign out can back up first', (tester) async {
     await show(tester);
