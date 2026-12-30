@@ -625,6 +625,13 @@ class SessionController extends Notifier<SessionState> {
 
   Future<void>? _backingUp;
 
+  Future<FoundBackup?> findBackup() async => lastBackup(await _online());
+
+  Future<void> restore(FoundBackup backup) async {
+    final client = await _online();
+    await restoreBackup(client, _openSongs, backup.kept);
+  }
+
   Library get _openSongs =>
       songs ?? (throw const Problem('Your songs are not open yet.'));
 

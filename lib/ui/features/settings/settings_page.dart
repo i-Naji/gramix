@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gramix/data/library/backup.dart';
 import 'package:gramix/data/library/library.dart';
 import 'package:gramix/data/library/library_db.dart' show keptPerChat;
 import 'package:gramix/data/session.dart';
@@ -337,11 +338,20 @@ class _BackupState extends ConsumerState<_Backup> {
   }
 
   Future<String?> _restore() async {
+    final session = ref.read(sessionProvider.notifier);
+    final found = await session.findBackup();
     if (!mounted) return null;
+    if (found == null) return 'There is no backup in your Saved Messages';
+    final (:likes, :playlists) = countOf(found.kept);
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => GlassDialog(
         title: const Text('Restore your backup?'),
+        content: Text(
+          'It has ${likes == 1 ? '1 liked song' : '${grouped(likes)} liked songs'} '
+          'and ${playlists == 1 ? '1 playlist' : '${grouped(playlists)} playlists'} '
+          'from ${day(found.date)}. What you have now stays.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -355,6 +365,7 @@ class _BackupState extends ConsumerState<_Backup> {
       ),
     );
     if (yes != true) return null;
+    await session.restore(found);
     return 'Your likes and playlists are back';
   }
 

@@ -66,6 +66,10 @@ class ReadySession extends SessionController {
     backups++;
   }
 
+  @override
+  Future<FoundBackup?> findBackup() async => backup;
+  @override
+  Future<void> restore(FoundBackup backup) async => restored.add(backup.kept);
   bool out = false;
   @override
   Future<bool> signOut() async => out = true;
