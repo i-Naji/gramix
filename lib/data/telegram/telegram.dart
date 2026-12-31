@@ -12,6 +12,7 @@ import 'package:gramix/data/telegram/post.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/request.dart';
 import 'package:gramix/data/telegram/song.dart';
+import 'package:gramix/data/telegram/upkeep.dart';
 
 export 'actions.dart';
 export 'folders.dart';
@@ -26,6 +27,17 @@ String newKey() {
 }
 
 Json parseProxy(String text) => ProxySettings.parse(text).parameters;
+
+/// Drops all connections and makes new ones. TDLib alone can take long to see
+/// that the old ones are dead.
+Future<void> redial(Invoke call) => Future.wait([
+  // Both are sent at once, so it is never left without a network.
+  for (final kind in ['networkTypeNone', 'networkTypeOther'])
+    call({
+      '@type': 'setNetworkType',
+      'type': {'@type': kind},
+    }),
+]);
 
 /// Connects through [proxy], or directly when it is null. Returns the ping.
 Future<int?> startRoute(
@@ -185,6 +197,13 @@ class Telegram implements TelegramClient {
   Telegram._(this.client);
   final td.TdClient client;
   StreamSubscription<Json>? _updates;
+  StreamSubscription<Object>? _stops;
+  late final _upkeep = Upkeep(
+    receiving: () => client.tdlib.isReceiving,
+    resume: client.tdlib.resume,
+    connection: () => connection,
+    redial: () => redial(client.raw.invoke),
+  );
   final _files = StreamController<Json>.broadcast();
   final _posts = StreamController<Json>.broadcast();
   @override
@@ -207,6 +226,7 @@ class Telegram implements TelegramClient {
     Duration patience = const Duration(seconds: 20),
   }) async {
     final engine = await td.Tdlib.start(logVerbosityLevel: 0);
+    await engine.resume();
     // Two clients can't share a folder, and the last one may be slow.
     final wait = Stopwatch()..start();
     while (engine.clients.isNotEmpty) {
@@ -240,11 +260,22 @@ class Telegram implements TelegramClient {
         unawaited(tg.call(answer).then((_) {}, onError: (Object _) {}));
       }
     });
+    tg._stops = engine.errors.listen((_) => unawaited(tg._upkeep.look()));
+    tg._upkeep.start();
     return tg;
   }
 
   @override
-  Future<Json> call(Json request) => checked(client.raw.invoke, request);
+  Future<Json> call(Json request) async {
+    await _upkeep.listen();
+    try {
+      return await checked(client.raw.invoke, request);
+    } on td.TdTransportException {
+      // It may have been done, so it is not sent again from here.
+      throw TimeoutException('The answer got lost.');
+    }
+  }
+
   @override
   Stream<Json> fileUpdates(int fileId) =>
       _files.stream.where((file) => file['id'] == fileId);
@@ -276,15 +307,19 @@ class Telegram implements TelegramClient {
       'application_version': '0.1.0',
     }, wait: wait);
     authorization = await call({'@type': 'getAuthorizationState'});
+    _upkeep.routed = true;
     return ms;
   }
 
   @override
   Future<void> close() async {
     changed = null;
+    _upkeep.stop();
+    await _stops?.cancel();
     await _updates?.cancel();
     await _files.close();
     await _posts.close();
+    await _upkeep.listen();
     await client.close().timeout(const Duration(seconds: 12));
   }
 

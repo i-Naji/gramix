@@ -100,6 +100,30 @@ void main() {
     );
   }
 
+  test('native TDLib is heard again after its receiver stopped', () async {
+    final transport = _Breaking();
+    await Tdlib.start(transport: transport, logVerbosityLevel: 0);
+    final tg = await Telegram.open();
+    addTearDown(() async {
+      await tg.close();
+      await Tdlib.instance?.close();
+    });
+    const ask = {'@type': 'getAuthorizationState'};
+    expect(await tg.call(ask), isNotEmpty);
+    transport.deaf = true;
+    final lost = expectLater(
+      tg.call({'@type': 'getOption', 'name': 'version'}),
+      throwsA(isA<TimeoutException>()),
+    );
+    await pumpEventQueue();
+    await transport.breakOff();
+    await lost;
+    final answers = await Future.wait([tg.call(ask), tg.call(ask)]);
+    expect(answers.last['@type'], 'authorizationStateWaitTdlibParameters');
+    expect(Tdlib.instance!.isReceiving, isTrue);
+    expect(transport.starts, 2);
+  }, skip: !(Platform.isLinux || Platform.isMacOS));
+
   test('native TDLib is not opened twice at once', () async {
     final tg = await Telegram.open();
     addTearDown(() async => Tdlib.instance?.close());
@@ -155,4 +179,53 @@ void main() {
     skip: !(Platform.isLinux || Platform.isMacOS),
     timeout: const Timeout(Duration(seconds: 40)),
   );
+}
+
+/// Receives like the real one until [breakOff].
+class _Breaking extends TdTransport {
+  var _real = TdFfiTransport();
+  int starts = 0;
+  bool deaf = false;
+  late void Function(List<TdEvent>) _onEvents;
+  late void Function(Object) _onError;
+
+  @override
+  Future<void> start(
+    void Function(List<TdEvent> events) onEvents,
+    void Function(Object error) onError,
+  ) {
+    _onEvents = onEvents;
+    _onError = onError;
+    return resume();
+  }
+
+  @override
+  Future<void> resume() async {
+    starts++;
+    deaf = false;
+    final real = _real = TdFfiTransport()..updateDemand(demand);
+    await real.start((events) {
+      if (!deaf) _onEvents(events);
+    }, _onError);
+  }
+
+  Future<void> breakOff() async {
+    await _real.close();
+    _onError(const TdTransportException('broken'));
+  }
+
+  @override
+  void updateDemand(TdEventDemand demand) {
+    super.updateDemand(demand);
+    _real.updateDemand(demand);
+  }
+
+  @override
+  int createClientId() => _real.createClientId();
+  @override
+  void send(int clientId, String request) => _real.send(clientId, request);
+  @override
+  String? execute(String request) => _real.execute(request);
+  @override
+  Future<void> close() => _real.close();
 }

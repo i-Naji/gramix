@@ -1,0 +1,150 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/data/telegram/telegram.dart';
+import 'package:gramix/data/telegram/upkeep.dart';
+
+void main() {
+  late bool receiving;
+  late int resumed, dialled;
+  late String connection;
+  late Set<String> networks;
+  Completer<void>? resuming;
+
+  Upkeep upkeep({Duration patience = const Duration(hours: 1)}) => Upkeep(
+    receiving: () => receiving,
+    resume: () async {
+      resumed++;
+      await resuming?.future;
+      receiving = true;
+    },
+    connection: () => connection,
+    redial: () async => dialled++,
+    networks: () async => networks,
+    patience: patience,
+  );
+
+  setUp(() {
+    receiving = true;
+    resumed = dialled = 0;
+    connection = 'connectionStateReady';
+    networks = {'wlan0 10.0.0.2'};
+    resuming = null;
+  });
+
+  test('receives again, but only once at a time', () async {
+    final keep = upkeep();
+    await keep.look();
+    expect(resumed, 0);
+    receiving = false;
+    final gate = resuming = Completer<void>();
+    final all = [keep.look(), keep.listen(), keep.listen()];
+    await pumpEventQueue();
+    expect(resumed, 1);
+    gate.complete();
+    await Future.wait(all);
+    await keep.look();
+    expect((resumed, dialled), (1, 0));
+    receiving = false;
+    await keep.listen();
+    expect(resumed, 2);
+  });
+
+  test('a failed try does not stop the next one', () async {
+    final keep = upkeep();
+    receiving = false;
+    final gate = resuming = Completer<void>();
+    final first = keep.look();
+    gate.completeError(StateError('no'));
+    await first;
+    expect(receiving, isFalse);
+    resuming = null;
+    await keep.look();
+    expect((receiving, resumed), (true, 2));
+  });
+
+  test('connects again in another network', () async {
+    final keep = upkeep()..routed = true;
+    await keep.look();
+    await keep.look();
+    expect(dialled, 0);
+    networks = {'rmnet0 10.1.0.2'};
+    await keep.look();
+    await keep.look();
+    expect(dialled, 1);
+    // A VPN came up.
+    networks = {...networks, 'tun0 172.19.0.1'};
+    await keep.look();
+    expect(dialled, 2);
+    networks = {};
+    await keep.look();
+    expect(dialled, 2);
+    networks = {'wlan0 10.0.0.2'};
+    await keep.look();
+    expect(dialled, 3);
+  });
+
+  test(
+    'starts over when connecting takes too long, ever more slowly',
+    () async {
+      final keep = upkeep(patience: const Duration(milliseconds: 100))
+        ..routed = true;
+      Future<void> after(int ms) async {
+        await Future<void>.delayed(Duration(milliseconds: ms));
+        await keep.look();
+      }
+
+      await after(150);
+      expect(dialled, 0);
+      connection = 'connectionStateConnecting';
+      await after(0);
+      expect(dialled, 0);
+      await after(120);
+      expect(dialled, 1);
+      connection = 'connectionStateConnectingToProxy';
+      await after(120);
+      expect(dialled, 1);
+      await after(120);
+      expect(dialled, 2);
+      connection = 'connectionStateReady';
+      await after(0);
+      connection = 'connectionStateConnecting';
+      await after(0);
+      await after(120);
+      expect(dialled, 3);
+    },
+  );
+
+  test(
+    'never goes online before the proxy is set, or without a network',
+    () async {
+      final keep = upkeep(patience: Duration.zero);
+      connection = 'connectionStateConnecting';
+      await keep.look();
+      networks = {'tun0 172.19.0.1'};
+      await keep.look();
+      expect(dialled, 0);
+      keep.routed = true;
+      networks = {};
+      await keep.look();
+      expect(dialled, 0);
+      networks = {'tun0 172.19.0.1'};
+      await keep.look();
+      expect(dialled, 1);
+      keep.stop();
+      await keep.look();
+      expect(dialled, 1);
+    },
+  );
+
+  test('the network is off and on again in one go', () {
+    final sent = <Object?>[];
+    unawaited(
+      redial((r) {
+        sent.add((r['type'] as Json)['@type']);
+        return Completer<Json>().future;
+      }),
+    );
+    expect(sent, ['networkTypeNone', 'networkTypeOther']);
+  });
+}
