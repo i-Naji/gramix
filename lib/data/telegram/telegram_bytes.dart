@@ -22,8 +22,10 @@ class TelegramBytes implements RemoteBytes {
     this._priority = 32,
     this.stall = const Duration(seconds: 30),
     this.patience = const Duration(seconds: 1),
-    this.lost = const Duration(seconds: 3),
+    this.lost = const Duration(milliseconds: 1500),
+    this.online = _always,
   });
+  static bool _always() => true;
 
   final Invoke call;
   final Song song;
@@ -37,6 +39,9 @@ class TelegramBytes implements RemoteBytes {
 
   /// How long one part may be missing while later ones arrive.
   final Duration lost;
+
+  /// Whether Telegram is connected.
+  final bool Function() online;
 
   static const _enough = 16 * 1024;
   static const _near = 512 * 1024;
@@ -190,6 +195,11 @@ class TelegramBytes implements RemoteBytes {
       // A new reader is usually a seek, so it goes first.
       if (first || rested) await _ask(start, 0);
     } else if (!_active && rested) {
+      if (!online()) {
+        // Downloads can end at once then, which says nothing about the song.
+        _deaths = 0;
+        return;
+      }
       if (++_deaths > _maxDeaths) {
         throw const Problem('Telegram could not send this song.');
       }
@@ -236,9 +246,16 @@ class TelegramBytes implements RemoteBytes {
     if (_owners[song.fileId] != this) return;
     final left = _limit == 0 ? 0 : window + _limit - at;
     if (at >= length || left < 0 || (_limit > 0 && left == 0)) return;
-    final wait = lost * (_waiting > 0 ? 1 : 3) * (1 << min(_again, 3));
-    final passed = _size - _before >= 128 * 1024;
-    if (_stuck.elapsed < wait || !passed && _silence.elapsed < lost * 2) return;
+    // The next try can meet the same bad connection, so the second one is as
+    // quick as the first.
+    final wait =
+        lost * (_waiting > 0 ? 1 : 3) * (1 << (_again - 1).clamp(0, 3));
+    // On a slow line parts only arrive out of order, and what was asked for
+    // comes even if it is cancelled. So a lot has to be here after the missing
+    // part, or all the rest.
+    final passed = _size - _before;
+    if (passed <= 0 || _stuck.elapsed < wait) return;
+    if (passed < 1024 * 1024 && _silence.elapsed < lost * 2) return;
     _again++;
     _stuck.reset();
     _sinceAsk.reset();

@@ -39,7 +39,15 @@ Playable playable(
     song: song,
     open: () async {
       final (client, now) = await current();
-      return TelegramBytes(client.call, now, client.fileUpdates(now.fileId));
+      return TelegramBytes(
+        client.call,
+        now,
+        client.fileUpdates(now.fileId),
+        online: () => const {
+          'connectionStateReady',
+          'connectionStateUpdating',
+        }.contains(client.connection),
+      );
     },
     cover: () async {
       final (client, now) = await current();

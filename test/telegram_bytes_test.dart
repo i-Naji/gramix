@@ -134,6 +134,17 @@ void main() {
     expect(td.sent('downloadFile').length, 2);
   });
 
+  test('nothing is asked for twice while nothing arrives', () async {
+    await start(4 * mib, lostMs: 50);
+    await bytes.read(0, 1000, () => true);
+    td.online = false;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final asked = td.requests.length;
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(td.sent('cancelDownloadFile'), isEmpty);
+    expect(td.requests.length, asked);
+  });
+
   test('a download that goes on later gets its time', () async {
     await start(4 * mib, lostMs: 300);
     await bytes.prefetch();
@@ -214,6 +225,44 @@ void main() {
     await expectLater(
       bytes.read(0, 1000, () => true),
       throwsA(isA<Problem>().having((e) => e is Stalled, 'stalled', isFalse)),
+    );
+  });
+
+  test('a song is not blamed for downloads that end while offline', () async {
+    final td = await FakeTdlib.create(mib);
+    addTearDown(td.dispose);
+    var online = false;
+    final song = TelegramBytes(
+      td.call,
+      td.song,
+      td.updates,
+      stall: const Duration(seconds: 2),
+      patience: const Duration(milliseconds: 20),
+      online: () => online,
+    );
+    addTearDown(song.cancel);
+    td.failures = 1;
+    final read = song.read(0, 1000, () => true);
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    // It is not asked for again and again either.
+    expect(td.sent('downloadFile').length, 1);
+    online = true;
+    expect(await read, td.data.sublist(0, 1000));
+
+    online = false;
+    final other = TelegramBytes(
+      td.call,
+      td.song,
+      const Stream.empty(),
+      stall: const Duration(milliseconds: 600),
+      patience: const Duration(milliseconds: 20),
+      online: () => online,
+    );
+    addTearDown(other.cancel);
+    td.failures = 1000;
+    await expectLater(
+      other.read(mib - 1000, mib, () => true),
+      throwsA(isA<Stalled>()),
     );
   });
 
