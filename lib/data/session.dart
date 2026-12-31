@@ -17,6 +17,7 @@ import 'package:gramix/data/library/library_db.dart' hide Downloads;
 import 'package:gramix/data/library/library_sync.dart';
 import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/settings.dart';
+import 'package:gramix/data/telegram/event_log.dart';
 import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/proxy.dart';
 import 'package:gramix/data/telegram/telegram.dart';
@@ -156,8 +157,16 @@ final foldersProvider =
     );
 
 final telegramOpenerProvider = Provider<Future<TelegramClient> Function()>(
-  (_) => Telegram.open,
+  (ref) =>
+      () => Telegram.open(log: ref.read(eventLogProvider)),
 );
+
+final eventLogProvider = Provider<EventLog>((ref) {
+  final folders = ref.read(foldersProvider);
+  final log = EventLog(() async => File('${(await folders()).cache}/log.txt'));
+  ref.onDispose(log.dispose);
+  return log;
+});
 
 final libraryOpenerProvider = Provider<Library Function(String folder)>(
   (_) =>
@@ -1127,6 +1136,7 @@ class SessionController extends Notifier<SessionState> {
       await settings.forget('order ');
       await settings.forget('speed ');
       await settings.forget('searches');
+      await ref.read(eventLogProvider).clear();
     }
   }
 

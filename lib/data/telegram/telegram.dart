@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:tdlib/td_raw.dart' as td;
 
 import 'package:gramix/data/telegram/covers.dart';
+import 'package:gramix/data/telegram/event_log.dart';
 import 'package:gramix/data/telegram/folders.dart';
 import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/post.dart';
@@ -194,8 +195,9 @@ class Telegram implements TelegramClient {
     'updateApplicationRecaptchaVerificationRequired',
   };
 
-  Telegram._(this.client);
+  Telegram._(this.client, this._log);
   final td.TdClient client;
+  final EventLog? _log;
   StreamSubscription<Json>? _updates;
   StreamSubscription<Object>? _stops;
   late final _upkeep = Upkeep(
@@ -203,6 +205,7 @@ class Telegram implements TelegramClient {
     resume: client.tdlib.resume,
     connection: () => connection,
     redial: () => redial(client.raw.invoke),
+    note: _log?.add,
   );
   final _files = StreamController<Json>.broadcast();
   final _posts = StreamController<Json>.broadcast();
@@ -224,6 +227,7 @@ class Telegram implements TelegramClient {
 
   static Future<Telegram> open({
     Duration patience = const Duration(seconds: 20),
+    EventLog? log,
   }) async {
     final engine = await td.Tdlib.start(logVerbosityLevel: 0);
     await engine.resume();
@@ -239,13 +243,14 @@ class Telegram implements TelegramClient {
       );
     }
     engine.setUpdateFilter(wanted);
-    final tg = Telegram._(engine.createClient());
+    final tg = Telegram._(engine.createClient(), log);
     tg._updates = tg.client.raw.updates.listen((event) {
       if (event['@type'] == 'updateAuthorizationState') {
         tg.authorization = event['authorization_state'] as Json;
         tg.changed?.call();
       } else if (event['@type'] == 'updateConnectionState') {
         tg.connection = event['state']['@type'] as String;
+        log?.add(tg.connection.replaceFirst('connectionState', 'connection: '));
         tg.changed?.call();
       } else if (event['@type'] == 'updateFile') {
         tg._files.add(event['file'] as Json);
@@ -260,7 +265,10 @@ class Telegram implements TelegramClient {
         unawaited(tg.call(answer).then((_) {}, onError: (Object _) {}));
       }
     });
-    tg._stops = engine.errors.listen((_) => unawaited(tg._upkeep.look()));
+    tg._stops = engine.errors.listen((_) {
+      log?.add('the receiver stopped');
+      unawaited(tg._upkeep.look());
+    });
     tg._upkeep.start();
     return tg;
   }
@@ -268,11 +276,29 @@ class Telegram implements TelegramClient {
   @override
   Future<Json> call(Json request) async {
     await _upkeep.listen();
+    final watch = Stopwatch()..start();
+    int? code;
+    String? lost;
     try {
-      return await checked(client.raw.invoke, request);
+      return await checked((request) async {
+        final answer = await client.raw.invoke(request);
+        if (answer['@type'] == 'error') code = answer['code'] as int?;
+        return answer;
+      }, request);
     } on td.TdTransportException {
+      lost = 'answer lost';
       // It may have been done, so it is not sent again from here.
       throw TimeoutException('The answer got lost.');
+    } on TimeoutException {
+      lost = 'no answer';
+      rethrow;
+    } finally {
+      _log?.request(
+        request['@type'] as String,
+        watch.elapsed,
+        code: code,
+        lost: lost,
+      );
     }
   }
 
@@ -291,6 +317,7 @@ class Telegram implements TelegramClient {
     required Json? proxy,
     bool wait = true,
   }) async {
+    _log?.add(proxy == null ? 'opens' : 'opens with a proxy');
     final ms = await startRoute(call, proxy, {
       '@type': 'setTdlibParameters',
       'database_directory': '$directory/session',

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gramix/data/telegram/event_log.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:tdlib/td_raw.dart';
 
@@ -107,8 +108,10 @@ void main() {
       await folder.delete(recursive: true);
     });
     final right = newKey();
+    final log = EventLog(() async => File('${folder.path}/log.txt'));
+    addTearDown(log.dispose);
     for (final key in [right, newKey(), right]) {
-      final tg = await Telegram.open();
+      final tg = await Telegram.open(log: log);
       unawaited(
         tg.client.raw
             .invoke({
@@ -133,6 +136,10 @@ void main() {
           : await expectLater(opened, throwsA(isA<WrongKey>()));
       await tg.close();
     }
+    final said = [for (final l in log.lines) l.substring(21)];
+    expect(said, contains('setTdlibParameters, error 401'));
+    expect(log.lines.join(), isNot(contains(folder.path)));
+    expect(log.lines.join(), isNot(contains('encryption')));
   }, skip: !(Platform.isLinux || Platform.isMacOS));
 
   test('native TDLib is heard again after its receiver stopped', () async {

@@ -8,6 +8,7 @@ class Upkeep {
     required this.resume,
     required this.connection,
     required this.redial,
+    this.note,
     Future<Set<String>> Function()? networks,
     this.every = const Duration(seconds: 5),
     this.patience = const Duration(seconds: 15),
@@ -19,6 +20,7 @@ class Upkeep {
 
   /// Drops all connections and makes new ones.
   final Future<void> Function() redial;
+  final void Function(String what)? note;
   final Future<Set<String>> Function() _networks;
   final Duration every;
 
@@ -44,7 +46,9 @@ class Upkeep {
   /// Receives again if that stopped. Two receivers at once would break TDLib.
   Future<void> listen() => receiving()
       ? Future.value()
-      : _resuming ??= resume().whenComplete(() => _resuming = null);
+      : _resuming ??= resume()
+            .then((_) => note?.call('the receiver runs again'))
+            .whenComplete(() => _resuming = null);
 
   bool _looking = false;
   Set<String>? _last;
@@ -83,6 +87,9 @@ class Upkeep {
       final wait = patience * (1 << _tries);
       final since = _since;
       if (moved || since != null && DateTime.now().difference(since) >= wait) {
+        note?.call(
+          moved ? 'another network, connects again' : 'stuck, connects again',
+        );
         if (since != null) _since = DateTime.now();
         if (!moved && _tries < 3) _tries++;
         await redial().timeout(_limit);

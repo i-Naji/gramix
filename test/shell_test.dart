@@ -1966,6 +1966,51 @@ void main() {
     await leave(tester);
   });
 
+  testWidgets('the connection log can be copied', (tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await show(tester);
+    session.change((s) => s.copyWith(connection: 'connectionStateConnecting'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Connecting…'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final row = find.text('Connection log');
+    await tester.scrollUntilVisible(row, 200);
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Nothing went wrong yet.'), findsOneWidget);
+    final log = ProviderScope.containerOf(
+      tester.element(find.byType(LogPage)),
+    ).read(eventLogProvider);
+    log
+      ..add('opens')
+      ..add('stuck, connects again');
+    await tester.pump();
+    expect(find.textContaining('stuck, connects again'), findsOneWidget);
+    await tester.tap(find.byTooltip('Copy'));
+    await tester.pump(const Duration(seconds: 3));
+    expect(copied, log.lines.join('\n'));
+    expect(copied!.split('\n'), hasLength(2));
+    await leave(tester);
+  });
+
   testWidgets('the status fits in place of large titles', (tester) async {
     await show(tester, text: 2, size: const Size(320, 568));
     for (final name in ['Home', 'Chats', 'Search', 'Library']) {
