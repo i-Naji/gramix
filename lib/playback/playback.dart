@@ -105,10 +105,18 @@ class Playback extends BaseAudioHandler {
   Playback({
     AudioPlayer Function()? createPlayer,
     Future<RangeServer> Function()? openServer,
+    this.retry = const Duration(seconds: 2),
+    this.giveUp = const Duration(minutes: 10),
   }) : _createPlayer = createPlayer ?? _newPlayer,
        _openServer = openServer ?? RangeServer.open {
     _queue.addListener(_refill);
   }
+
+  /// How long to wait before a lost connection is tried again. It doubles.
+  final Duration retry;
+
+  /// Music that starts again much later would only be a surprise.
+  final Duration giveUp;
 
   static AudioPlayer _newPlayer() => AudioPlayer(
     audioLoadConfiguration: const AudioLoadConfiguration(
@@ -730,6 +738,10 @@ class Playback extends BaseAudioHandler {
     if (mediaItem.value == null) return;
     _wantPlay = true;
     _refill();
+    if (_retry != null) {
+      _lostAt = DateTime.now();
+      return _tryAgain();
+    }
     final at = _resumeAt;
     if (at != null && !_loading.value) {
       _failures = 0;
@@ -754,6 +766,7 @@ class Playback extends BaseAudioHandler {
   @override
   Future<void> pause() async {
     _wantPlay = false;
+    if (_retry != null) return _halt(_position, _tapPlay);
     await _player?.pause();
     // A player that is quiet already doesn't report this.
     if (_loading.value) _publish();
@@ -804,6 +817,7 @@ class Playback extends BaseAudioHandler {
     _wantPlay = false;
     _shown = false;
     _resumeAt = null;
+    _found();
     _follow(null);
     _follows(null, null);
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
@@ -878,6 +892,9 @@ class Playback extends BaseAudioHandler {
     _pending?.complete();
     final cancelled = _pending = Completer<void>();
     _wantPlay = autoplay;
+    _retry?.cancel();
+    _retry = null;
+    if (!keepError) _found();
     _shown = true;
     _resumeAt = position;
     _skipping = _jump = null;
@@ -959,6 +976,10 @@ class Playback extends BaseAudioHandler {
       }
       _resumeAt = null;
       _loading.value = false;
+      if (_lostAt != null) {
+        _found();
+        _error.value = null;
+      }
       _hush(false);
       if (native.speed != _speed.value) native.setSpeed(_speed.value).ignore();
       if (!_wantPlay || native.playing) _publish();
@@ -1167,12 +1188,15 @@ class Playback extends BaseAudioHandler {
     final at = _position;
     final cause = part?.failure ?? error;
     if (cause is Stalled || cause is TimeoutException) {
-      return _halt(at, 'Connection lost. Tap play to continue.');
+      return _hold(at);
     }
     // Another song would get the same answer.
-    if (cause case NoConnection() || Unreachable() || FloodWait()) {
-      return _halt(at, (cause as Problem).message);
+    if (cause
+        case NoConnection(:final message) || Unreachable(:final message)) {
+      return _hold(at, message);
     }
+    if (cause is FloodWait) return _halt(at, cause.message);
+    _found();
     if (cause is SongGone) return _drop();
     final server = part?.server;
     if (server != null && part?.failure == null && !await server.alive) {
@@ -1209,11 +1233,66 @@ class Playback extends BaseAudioHandler {
     await _halt(Duration.zero, message);
   }
 
+  static const _tapPlay = 'Connection lost. Tap play to continue.';
+
+  /// Runs out when a lost connection is tried again.
+  Timer? _retry;
+  int _tries = 0;
+
+  /// A stopwatch would stand still while the phone sleeps.
+  DateTime? _lostAt;
+
+  bool get _tooLate => switch (_lostAt) {
+    final at? => DateTime.now().difference(at) >= giveUp,
+    _ => false,
+  };
+
+  /// Stays on the song and tries it again until the connection is back.
+  Future<void> _hold(Duration at, [String? message]) async {
+    if (!_wantPlay || _tooLate) {
+      return _halt(at, message ?? _tapPlay);
+    }
+    _epoch++;
+    _pending?.complete();
+    _pending = null;
+    _resumeAt = at;
+    _lostAt ??= DateTime.now();
+    _error.value = message ?? 'Connection lost. Trying again…';
+    _loading.value = true;
+    if (_player?.playing ?? false) _hush(true);
+    _retry?.cancel();
+    _retry = Timer(retry * (1 << min(_tries++, 3)), _tryAgain);
+    _publish();
+  }
+
+  Future<void> _tryAgain() async {
+    final at = _resumeAt;
+    _retry?.cancel();
+    _retry = null;
+    if (at == null) return;
+    if (_tooLate) return _halt(at, _tapPlay);
+    await _open(_queue.value, position: at, keepError: true);
+  }
+
+  /// Telegram is connected again.
+  void online() {
+    if (_retry != null) unawaited(_tryAgain());
+  }
+
+  /// The connection is no longer lost, or that no longer matters.
+  void _found() {
+    _retry?.cancel();
+    _retry = null;
+    _tries = 0;
+    _lostAt = null;
+  }
+
   /// Stays on the song without the player.
   Future<void> _halt(Duration at, [String? message]) async {
     _epoch++;
     _pending?.complete();
     _pending = null;
+    _found();
     _resumeAt = at;
     _loading.value = false;
     _error.value = message;

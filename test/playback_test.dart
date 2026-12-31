@@ -872,8 +872,9 @@ void main() {
       await fetchCurrent();
       player.fail(at: 0);
       await settle();
-      expect(audio.error.value, 'Connection lost. Tap play to continue.');
-      expect((title(), player.playing), ('A', false));
+      expect(audio.error.value, 'Connection lost. Trying again…');
+      expect((title(), audio.loading.value), ('A', true));
+      expect(audio.playbackState.value.playing, isTrue);
       await audio.play();
       await settle();
       expect(player.log.lastWhere((e) => e.startsWith('set')), endsWith('90'));
@@ -890,7 +891,108 @@ void main() {
       expect(audio.error.value, isNull);
       player.emit(ProcessingState.buffering);
       await settle();
-      expect(audio.error.value, 'Connection lost. Tap play to continue.');
+      expect(audio.error.value, 'Connection lost. Trying again…');
+    });
+
+    group('a lost connection', () {
+      late int asked;
+      late bool back;
+
+      /// A song that only opens once the connection is back.
+      Future<void> lose({
+        Duration retry = const Duration(hours: 1),
+        Duration giveUp = const Duration(hours: 1),
+      }) async {
+        await audio.stop();
+        audio = Playback(createPlayer: create, retry: retry, giveUp: giveUp);
+        asked = 0;
+        back = false;
+        final song = shelf.song('A');
+        await audio.playAll([
+          (
+            song: song.song,
+            open: () {
+              asked++;
+              return back ? song.open() : throw const Stalled();
+            },
+            cover: null,
+          ),
+          shelf.song('B'),
+        ]);
+        await settle();
+        expect((title(), audio.loading.value), ('A', true));
+        // It may have been tried again by now.
+        expect(asked, greaterThan(0));
+      }
+
+      test('is tried again until it is back', () async {
+        await lose(retry: const Duration(milliseconds: 10));
+        await until(() => asked >= 3);
+        expect((title(), audio.loading.value), ('A', true));
+        expect(audio.error.value, 'Connection lost. Trying again…');
+        back = true;
+        await until(() => !audio.loading.value);
+        await settle();
+        expect((title(), player.playing), ('A', true));
+        expect(audio.error.value, isNull);
+      });
+
+      test('is tried at once when Telegram is connected', () async {
+        await lose();
+        back = true;
+        audio.online();
+        await settle();
+        expect((asked, player.playing), (2, true));
+        // Later ones change nothing.
+        audio.online();
+        await settle();
+        expect(asked, 2);
+      });
+
+      test('does not start the music again much later', () async {
+        // The phone slept, and is connected again.
+        await lose(giveUp: Duration.zero);
+        back = true;
+        audio.online();
+        await settle();
+        expect((asked, player.playing, audio.loading.value), (1, false, false));
+        expect(audio.error.value, 'Connection lost. Tap play to continue.');
+        await audio.play();
+        await settle();
+        expect((asked, player.playing, audio.error.value), (2, true, null));
+      });
+
+      test('is left alone after a pause, until play is pressed', () async {
+        await lose();
+        await audio.pause();
+        expect(audio.loading.value, isFalse);
+        expect(audio.error.value, 'Connection lost. Tap play to continue.');
+        back = true;
+        audio.online();
+        await settle();
+        expect((asked, player.playing), (1, false));
+        await audio.play();
+        await settle();
+        expect((asked, player.playing, audio.error.value), (2, true, null));
+      });
+
+      test('is forgotten with another song, a cancel or a stop', () async {
+        await lose();
+        await audio.cancelLoading();
+        audio.online();
+        await settle();
+        expect((asked, audio.loading.value), (1, false));
+        await lose();
+        await audio.skipToNext();
+        audio.online();
+        await settle();
+        expect((title(), asked, audio.error.value), ('B', 1, null));
+        await lose();
+        await audio.stop();
+        audio.online();
+        await settle();
+        expect((title(), asked), (null, 1));
+      });
     });
 
     test('a song that does not play is skipped', () async {
@@ -1223,21 +1325,28 @@ void main() {
       expect(states.map((s) => s.playing), everyElement(isTrue));
     });
 
-    test('a lost connection leaves a play button', () async {
-      shelf.onDisk = false;
-      await start('A');
-      shelf.last('A').failure = const Stalled();
-      await fetchCurrent();
-      record();
-      player.fail(at: 0);
-      await settle();
-      expect(
-        states.map((s) => s.processingState),
-        isNot(contains(AudioProcessingState.idle)),
-      );
-      expect(states.last.playing, isFalse);
-      expect(states.last.controls[1], MediaControl.play);
-    });
+    test(
+      'a lost connection can be paused, which leaves a play button',
+      () async {
+        shelf.onDisk = false;
+        await start('A');
+        shelf.last('A').failure = const Stalled();
+        await fetchCurrent();
+        record();
+        player.fail(at: 0);
+        await settle();
+        expect(
+          states.map((s) => s.processingState),
+          isNot(contains(AudioProcessingState.idle)),
+        );
+        expect(states.last.controls[1], MediaControl.pause);
+        await audio.pause();
+        await settle();
+        expect(states.last.playing, isFalse);
+        expect(states.last.processingState, AudioProcessingState.ready);
+        expect(states.last.controls[1], MediaControl.play);
+      },
+    );
 
     test('quick taps keep the controls', () async {
       await start('A');

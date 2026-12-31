@@ -872,6 +872,7 @@ class SessionController extends Notifier<SessionState> {
     unawaited(_openLibrary(client));
     if (back) {
       _library?.online();
+      ref.read(playbackProvider).online();
       if (state.ping == null) unawaited(_measure(client));
     }
   }
