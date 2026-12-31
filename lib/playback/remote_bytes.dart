@@ -10,6 +10,9 @@ abstract interface class RemoteBytes implements SongBytes {
 
   bool get stalled;
 
+  /// How many bytes are on the phone from [start] on, without a gap.
+  Future<int> here(int start);
+
   /// 32 for the current song, less for the next one.
   set priority(int value);
 

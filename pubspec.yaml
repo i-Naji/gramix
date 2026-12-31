@@ -23,6 +23,11 @@ dependencies:
   image_picker: ^1.2.4
   zxing2: ^0.2.4
   drift: ^2.36.0
+  flutter_soloud: 5.6.2
+  code_assets: ^2.0.0
+  ffi: ^2.1.4
+  hooks: ^2.2.0
+  native_toolchain_c: ^0.19.4
 
 dev_dependencies:
   fake_async: any
@@ -31,6 +36,11 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   drift_dev: ^2.36.0
   build_runner: ^2.15.1
+
+# Until tdlib allows the new versions itself.
+dependency_overrides:
+  code_assets: ^2.0.0
+  hooks: ^2.2.0
 
 flutter:
   uses-material-design: true
@@ -41,3 +51,8 @@ flutter:
     - family: Vazirmatn Arabic
       fonts:
         - asset: assets/fonts/Vazirmatn-Arabic.ttf
+
+hooks:
+  user_defines:
+    flutter_soloud:
+      no_xiph_libs: true

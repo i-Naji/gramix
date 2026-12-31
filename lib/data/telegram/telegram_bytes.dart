@@ -273,6 +273,10 @@ class TelegramBytes implements RemoteBytes {
     }
   }
 
+  @override
+  Future<int> here(int start) async =>
+      _cancelled ? 0 : max(0, await _ready(start));
+
   /// How many bytes are on disk from [start] on, without a gap.
   Future<int> _ready(int start) async {
     if (_complete) return length - start;

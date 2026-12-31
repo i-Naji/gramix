@@ -37,5 +37,6 @@ Future<void> main() async {
     overrides: [playbackProvider.overrideWithValue(audio)],
   );
   await app.read(settingsProvider.notifier).loaded;
+  app.listen(mixesProvider, (_, on) => audio.mixes = on, fireImmediately: true);
   runApp(UncontrolledProviderScope(container: app, child: const Gramix()));
 }

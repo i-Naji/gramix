@@ -1304,6 +1304,89 @@ void main() {
     });
   });
 
+  group('with the mixer', () {
+    late List<ControlledPlayer> mixers;
+
+    setUp(() {
+      mixers = [];
+      audio = Playback(
+        createPlayer: create,
+        createMixer: () {
+          final made = create();
+          mixers.add(made);
+          return made;
+        },
+      )..mixes = true;
+    });
+
+    test('a skip to a song that still arrives is a load', () async {
+      shelf.onDisk = false;
+      await start('ABC');
+      final a = shelf.last('A'), b = shelf.last('B');
+      final load = Completer<Duration?>();
+      player.loads.add(load);
+      unawaited(audio.skipToNext());
+      await settle();
+      // What has arrived is kept, and A no longer takes the line.
+      expect((title(), audio.loading.value), ('B', true));
+      expect((a.closed, b.closed, shelf.last('B')), (true, false, b));
+      b.failure = const Stalled();
+      await audio.skipToNext();
+      await settle();
+      expect((title(), b.closed), ('C', true));
+      load.complete(null);
+      await settle();
+      expect((title(), audio.loading.value), ('C', false));
+    });
+
+    test('a jump during a skip stays in the new song', () async {
+      await start('AB');
+      final slow = player.seeking = Completer<void>();
+      unawaited(audio.skipToNext());
+      await settle();
+      await audio.seek(const Duration(seconds: 30));
+      slow.complete();
+      await settle();
+      expect((title(), player.names.first), ('B', 'B'));
+      expect(player.log.lastWhere((e) => e.startsWith('set')), endsWith('30'));
+    });
+
+    test('unplugged headphones also pause a skip', () async {
+      await start('AB');
+      await audio.pause();
+      final slow = player.seeking = Completer<void>();
+      unawaited(audio.skipToNext());
+      await settle();
+      audio.quiet();
+      slow.complete();
+      await settle();
+      expect((title(), player.playing), ('B', false));
+    });
+
+    test('a load that is cancelled is not gone on with', () async {
+      shelf.onDisk = false;
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('AB')));
+      await settle();
+      await audio.cancelLoading();
+      await settle();
+      expect((mixers.single.disposed, shelf.last('A').closed), (true, true));
+      await audio.play();
+      await settle();
+      expect((title(), player.playing, mixers.length), ('A', true, 2));
+    });
+
+    test('another speed during a load takes the other player', () async {
+      player.loads.add(Completer());
+      unawaited(audio.playAll(shelf.songs('A')));
+      await settle();
+      await audio.setSpeed(1.5);
+      await settle();
+      expect((mixers.single.disposed, players.length), (true, 2));
+      expect((title(), player.playing, player.speed), ('A', true, 1.5));
+    });
+  });
+
   group('locked screen', () {
     late List<PlaybackState> states;
     void record() {

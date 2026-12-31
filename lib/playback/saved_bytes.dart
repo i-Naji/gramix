@@ -23,6 +23,8 @@ class SavedBytes implements RemoteBytes {
   @override
   Future<String?> completePath() async => file.path;
   @override
+  Future<int> here(int start) async => length - start;
+  @override
   Future<void> prefetch({int bytes = 0}) async {}
   @override
   Future<void> cancel() async {}

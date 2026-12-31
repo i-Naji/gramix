@@ -9,6 +9,8 @@ import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/data/telegram/telegram_bytes.dart';
 import 'package:gramix/playback/mix.dart';
+import 'package:gramix/playback/mixing/mix_player.dart';
+import 'package:gramix/playback/mixing/track.dart';
 import 'package:gramix/playback/play_queue.dart';
 import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/playback/remote_bytes.dart';
@@ -47,12 +49,22 @@ const _exact = ProgressiveAudioSourceOptions(
 );
 
 class _Part {
-  _Part(this.id, this.bytes, this.source, [this.server, this.uri]);
+  _Part(
+    this.id,
+    this.bytes,
+    this.source, {
+    this.server,
+    this.uri,
+    this.arrives = false,
+  });
   final int id;
   final SongBytes bytes;
   final AudioSource source;
   final RangeServer? server;
   final Uri? uri;
+
+  /// Played while it is still downloaded.
+  final bool arrives;
 
   Object? _failure;
   set failure(Object? value) => _failure = value;
@@ -67,17 +79,26 @@ class _Part {
   bool searched = false;
 
   RemoteBytes? get remote => switch (bytes) {
-    final RemoteBytes b when uri != null => b,
+    final RemoteBytes b when arrives => b,
     _ => null,
   };
 
   /// Whether the player only guesses the length and the place in the song.
   bool get guessed =>
       const {'audio/mpeg', 'audio/mp3'}.contains(bytes.mime) &&
+      source is! MixSource &&
       (source as ProgressiveAudioSource).options == null;
 
-  /// Lets the download for a song that comes now go first.
-  void leave() => remote?.priority = 1;
+  /// Stops the download for a song that comes now. What is decoded already
+  /// still plays. The other player gets its bytes from the server, so there it
+  /// only gets slower.
+  void leave() {
+    if (source is MixSource) {
+      unawaited(bytes.cancel());
+    } else {
+      remote?.priority = 1;
+    }
+  }
 
   Future<void> release() async {
     if (uri != null) await server!.remove(uri!);
@@ -105,10 +126,12 @@ typedef Closed = ({
 class Playback extends BaseAudioHandler {
   Playback({
     AudioPlayer Function()? createPlayer,
+    AudioPlayer Function()? createMixer,
     Future<RangeServer> Function()? openServer,
     this.retry = const Duration(seconds: 2),
     this.giveUp = const Duration(minutes: 10),
   }) : _createPlayer = createPlayer ?? _newPlayer,
+       _createMixer = createMixer ?? MixPlayer.new,
        _openServer = openServer ?? RangeServer.open {
     _queue.addListener(_refill);
   }
@@ -160,7 +183,7 @@ class Playback extends BaseAudioHandler {
       ),
   };
 
-  final AudioPlayer Function() _createPlayer;
+  final AudioPlayer Function() _createPlayer, _createMixer;
   final Future<RangeServer> Function() _openServer;
   AudioPlayer? _player;
   List<StreamSubscription<Object?>> _reports = [];
@@ -178,7 +201,29 @@ class Playback extends BaseAudioHandler {
   }
 
   AudioPlayer? get currentPlayer => _player;
-  AudioPlayer get player => _player ??= _start(_createPlayer());
+  AudioPlayer get player =>
+      _player ??= _start(_mixing ? _createMixer() : _createPlayer());
+
+  /// Whether the player is the one that mixes songs.
+  bool _mixing = false;
+
+  /// Whether songs should go over into each other. A change waits for the
+  /// next song.
+  bool get mixes => _mixes;
+  bool _mixes = false;
+  set mixes(bool on) {
+    if (on == _mixes) return;
+    _mixes = on;
+    _lineUp();
+  }
+
+  /// Songs that only the usual player can play.
+  final _unmixable = <String>{};
+
+  bool _canMix(Song song) =>
+      _mixes &&
+      (speedOf?.call(song) ?? usualSpeed) == 1 &&
+      !_unmixable.contains(song.key);
 
   ValueListenable<PlayQueue<Playable>> get playQueue => _queue;
   final _queue = ValueNotifier(PlayQueue<Playable>.empty());
@@ -309,6 +354,11 @@ class Playback extends BaseAudioHandler {
         ]),
       ),
     );
+  }
+
+  /// The mixer would go on asking for the song.
+  void _giveUpLoad() {
+    if (_mixing && _busy) _abandonPlayer();
   }
 
   // Queue
@@ -552,7 +602,7 @@ class Playback extends BaseAudioHandler {
 
   /// Pauses for a call or unplugged headphones, also during a load.
   void quiet() {
-    if (_loading.value) unawaited(pause());
+    if (_loading.value || _skipping != null) unawaited(pause());
   }
 
   /// Lets go of the current song's bytes, but stays on it.
@@ -685,13 +735,27 @@ class Playback extends BaseAudioHandler {
   Future<void> setSpeed(double speed) async {
     final song = _queue.value.current?.item.song;
     if (song == null || speedOf?.call(song) == null) usualSpeed = speed;
+    if (_mixing && speed != 1 && _loading.value) {
+      // The mixer can't do that, so the other player has to load the song.
+      _speed.value = speed;
+      return _open(
+        _queue.value,
+        position: _position,
+        autoplay: _wantPlay,
+        keepError: true,
+      );
+    }
     await _changeSpeed(speed);
   }
 
   Future<void> _changeSpeed(double speed) async {
     _speed.value = speed;
+    if (_mixing && speed != 1 && _resumeAt == null) {
+      return _open(_queue.value, position: _position, autoplay: _wantPlay);
+    }
     if (!_loading.value) await _player?.setSpeed(speed);
     _publish();
+    _lineUp();
   }
 
   void _edit(PlayQueue<Playable> queue) {
@@ -728,7 +792,10 @@ class Playback extends BaseAudioHandler {
   Timer? _ticks;
 
   void _onTick() {
-    if (_resumeAt == null && _player?.currentIndex == _at) _keepUp();
+    if (_resumeAt == null && _player?.currentIndex == _at) {
+      _keepUp();
+      _describe();
+    }
     _positions.add(position);
     _ticks?.cancel();
     _ticks = _late && _player!.playing
@@ -736,6 +803,10 @@ class Playback extends BaseAudioHandler {
             if (_late && _player!.playing) _onTick();
           })
         : null;
+  }
+
+  void _describe() {
+    if (_player case final MixPlayer player) mix.value = player.mix;
   }
 
   @override
@@ -785,6 +856,10 @@ class Playback extends BaseAudioHandler {
       if (_loading.value) _jump = position;
       _positions.add(position);
       return;
+    }
+    if (_mixing && _skipping != null) {
+      // The mixer still has the song before this one.
+      return _open(_queue.value, position: position, autoplay: _wantPlay);
     }
     if (_part case final part?
         when part.guessed && (part.remote?.complete ?? false)) {
@@ -862,11 +937,16 @@ class Playback extends BaseAudioHandler {
       ..reset()
       ..start();
     final next = _next;
-    if (_resumeAt != null ||
-        next == null ||
-        next.id != queue.current?.id ||
-        hurry && !(next.remote?.complete ?? true)) {
+    if (_resumeAt != null || next == null || next.id != queue.current?.id) {
       return _open(queue, hurry: hurry);
+    }
+    if (!(next.remote?.complete ?? true)) {
+      if (next.source is MixSource) {
+        // This can take long or fail, which only a load can handle.
+        _parts.remove(next);
+        return _open(queue, hurry: hurry, opened: next.bytes);
+      }
+      if (hurry) return _open(queue, hurry: hurry);
     }
     _wantPlay = true;
     final epoch = _epoch, index = _skipping = _at + 1;
@@ -891,6 +971,7 @@ class Playback extends BaseAudioHandler {
     bool autoplay = true,
     bool keepError = false,
     bool hurry = false,
+    SongBytes? opened,
   }) async {
     final entry = queue.current;
     if (entry == null) return stop();
@@ -911,9 +992,7 @@ class Playback extends BaseAudioHandler {
     _cancelled.value = false;
     if (!keepError) _error.value = null;
     final shown = mediaItem.value;
-    final again = _part?.id == entry.id && shown?.id == entry.item.song.key
-        ? shown?.artUri
-        : null;
+    final again = shown?.id == entry.item.song.key ? shown?.artUri : null;
     _follow(null);
     if (_busy) _abandonPlayer();
     if (_player?.playing ?? false) _hush(true);
@@ -923,10 +1002,13 @@ class Playback extends BaseAudioHandler {
         ..leave();
     }
     _show(entry, cover: again);
+    final mixing = _canMix(entry.item.song);
+    if (mixing != _mixing && _player != null) _abandonPlayer();
+    _mixing = mixing;
     _publish();
     try {
       await _edits;
-      if (epoch != _epoch) return;
+      if (epoch != _epoch) return await opened?.cancel();
       if (!autoplay) await player.pause();
       if (_server != null && !await _server!.alive) await _dropServer();
       // Closed once the new song is loaded, or the player reports an error.
@@ -938,7 +1020,13 @@ class Playback extends BaseAudioHandler {
         old = [];
       }
 
-      final part = await _build(entry, priority: 32, onRequest: letGo);
+      final part = await _build(
+        entry,
+        priority: 32,
+        mixing: mixing,
+        opened: opened,
+        onRequest: letGo,
+      );
       if (hurry && part.remote != null) {
         // Songs that are only passed by should not load.
         await Future.any([Future<void>.delayed(_rest), cancelled.future]);
@@ -990,6 +1078,7 @@ class Playback extends BaseAudioHandler {
       if (native.speed != _speed.value) native.setSpeed(_speed.value).ignore();
       if (!_wantPlay || native.playing) _publish();
       _setDuration(player.duration);
+      _describe();
       _lineUp();
       _refill();
       if (_wantPlay) unawaited(_startPlayer());
@@ -1001,9 +1090,12 @@ class Playback extends BaseAudioHandler {
   Future<_Part> _build(
     QueueEntry<Playable> entry, {
     required int priority,
+    required bool mixing,
+    SongBytes? opened,
     void Function()? onRequest,
   }) async {
-    final bytes = await entry.item.open();
+    final song = entry.item.song;
+    final bytes = opened ?? await entry.item.open();
     if (bytes is RemoteBytes) {
       bytes.priority = priority;
       String? path;
@@ -1011,6 +1103,9 @@ class Playback extends BaseAudioHandler {
         path = await bytes.completePath();
       } catch (_) {
         // Streaming will report what is wrong.
+      }
+      if (path != null && mixing) {
+        return _Part(entry.id, bytes, MixSource(song, bytes, path: path));
       }
       if (path != null) {
         // Android learns the length only at the end then.
@@ -1024,24 +1119,37 @@ class Playback extends BaseAudioHandler {
         return _Part(entry.id, bytes, file);
       }
     }
-    final server = _server ??= await _openServer();
     late final _Part part;
+    void failed(Object error) {
+      part.failure = error;
+      // The buffer plays to its end first.
+      if (part == _part &&
+          !part.left &&
+          (_loading.value ||
+              (_resumeAt == null &&
+                  player.processingState == ProcessingState.buffering))) {
+        unawaited(_broken(error));
+      }
+    }
+
+    if (mixing) {
+      final source = MixSource(song, bytes, onError: failed);
+      return part = _Part(entry.id, bytes, source, arrives: true);
+    }
+    final server = _server ??= await _openServer();
     final uri = server.add(
       bytes,
       onOffset: (_) => onRequest?.call(),
-      onError: (error) {
-        part.failure = error;
-        // The buffer plays to its end first.
-        if (part == _part &&
-            !part.left &&
-            (_loading.value ||
-                (_resumeAt == null &&
-                    player.processingState == ProcessingState.buffering))) {
-          unawaited(_broken(error));
-        }
-      },
+      onError: failed,
     );
-    return part = _Part(entry.id, bytes, AudioSource.uri(uri), server, uri);
+    return part = _Part(
+      entry.id,
+      bytes,
+      AudioSource.uri(uri),
+      server: server,
+      uri: uri,
+      arrives: true,
+    );
   }
 
   Future<void> _dropServer() async {
@@ -1058,7 +1166,9 @@ class Playback extends BaseAudioHandler {
     bool stale() => epoch != _epoch || _resumeAt != null;
     QueueEntry<Playable>? wanted() {
       final next = _queue.value.upNext;
-      return next?.id == _refused ? null : next;
+      if (next == null || next.id == _refused) return null;
+      // The other player takes over between two songs.
+      return _canMix(next.item.song) == _mixing ? next : null;
     }
 
     if (stale() || _next?.id == wanted()?.id) return;
@@ -1080,7 +1190,7 @@ class Playback extends BaseAudioHandler {
     _opening = want.id;
     final _Part part;
     try {
-      part = await _build(want, priority: 16);
+      part = await _build(want, priority: 16, mixing: _mixing);
     } catch (_) {
       // It is tried again on its turn.
       return;
@@ -1088,7 +1198,10 @@ class Playback extends BaseAudioHandler {
       if (epoch == _epoch && _opening == want.id) _opening = null;
     }
     await _inOrder(() async {
-      if (stale() || wanted()?.id != want.id || _next != null) {
+      if (stale() ||
+          wanted()?.id != want.id ||
+          _next != null ||
+          part.source is MixSource != _mixing) {
         await part.release();
         return _lineUp();
       }
@@ -1193,6 +1306,10 @@ class Playback extends BaseAudioHandler {
     _handling = epoch;
     final at = _position;
     final cause = part?.failure ?? error;
+    if (error is Unmixable && _mixing) {
+      _unmixable.add(_queue.value.current!.item.song.key);
+      return _open(_queue.value, position: at, autoplay: _wantPlay);
+    }
     if (cause is Stalled || cause is TimeoutException) {
       return _hold(at);
     }
@@ -1263,6 +1380,7 @@ class Playback extends BaseAudioHandler {
     _pending = null;
     _resumeAt = at;
     _lostAt ??= DateTime.now();
+    _giveUpLoad();
     _error.value = message ?? 'Connection lost. Trying again…';
     _loading.value = true;
     if (_player?.playing ?? false) _hush(true);
@@ -1299,6 +1417,7 @@ class Playback extends BaseAudioHandler {
     _pending?.complete();
     _pending = null;
     _found();
+    _giveUpLoad();
     _resumeAt = at;
     _loading.value = false;
     _error.value = message;

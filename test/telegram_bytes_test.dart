@@ -128,6 +128,7 @@ void main() {
     td.stuck.add(3);
     await bytes.prefetch();
     await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(await bytes.here(0), mib);
     final last = td.sent('downloadFile').last;
     expect((last['offset'], last['limit']), (3 * 16384, mib - 3 * 16384));
     // That was all of it, so nothing more is asked.

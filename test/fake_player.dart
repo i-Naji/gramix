@@ -209,6 +209,8 @@ class FakeBytes implements RemoteBytes {
   @override
   Future<String?> completePath() async => onDisk ? '/music/$name' : null;
   @override
+  Future<int> here(int start) async => length - start;
+  @override
   Future<void> prefetch({int bytes = 1024 * 1024}) async => prefetches++;
   @override
   Future<Uint8List> read(
