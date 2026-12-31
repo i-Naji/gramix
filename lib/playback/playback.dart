@@ -75,6 +75,9 @@ class _Part {
       const {'audio/mpeg', 'audio/mp3'}.contains(bytes.mime) &&
       (source as ProgressiveAudioSource).options == null;
 
+  /// Lets the download for a song that comes now go first.
+  void leave() => remote?.priority = 1;
+
   Future<void> release() async {
     if (uri != null) await server!.remove(uri!);
     await bytes.cancel();
@@ -240,6 +243,11 @@ class Playback extends BaseAudioHandler {
   VoidCallback? _unfollow;
 
   int? _skipping;
+
+  /// Skips that follow each other faster than this are on the way to a song.
+  static const _quick = Duration(milliseconds: 1500);
+  static const _rest = Duration(milliseconds: 600);
+  final _sinceSkip = Stopwatch();
 
   _Part? get _part => _at < _parts.length ? _parts[_at] : null;
   _Part? get _next => _at + 1 < _parts.length ? _parts[_at + 1] : null;
@@ -824,13 +832,21 @@ class Playback extends BaseAudioHandler {
   /// Goes to the current song of [queue], without a load if it is lined up.
   Future<void> _go(PlayQueue<Playable> queue) async {
     _failures = 0;
-    if (_resumeAt != null || _next == null || _next!.id != queue.current?.id) {
-      return _open(queue);
+    final hurry = _sinceSkip.isRunning && _sinceSkip.elapsed < _quick;
+    _sinceSkip
+      ..reset()
+      ..start();
+    final next = _next;
+    if (_resumeAt != null ||
+        next == null ||
+        next.id != queue.current?.id ||
+        hurry && !(next.remote?.complete ?? true)) {
+      return _open(queue, hurry: hurry);
     }
     _wantPlay = true;
     final epoch = _epoch, index = _skipping = _at + 1;
     final left = _part;
-    left?.remote?.priority = 1;
+    left?.leave();
     _arrive(index, queue);
     try {
       await player.seek(Duration.zero, index: index);
@@ -849,6 +865,7 @@ class Playback extends BaseAudioHandler {
     Duration position = Duration.zero,
     bool autoplay = true,
     bool keepError = false,
+    bool hurry = false,
   }) async {
     final entry = queue.current;
     if (entry == null) return stop();
@@ -873,7 +890,9 @@ class Playback extends BaseAudioHandler {
     if (_busy) _abandonPlayer();
     if (_player?.playing ?? false) _hush(true);
     for (final part in _parts) {
-      part.left = true;
+      part
+        ..left = true
+        ..leave();
     }
     _show(entry, cover: again);
     _publish();
@@ -892,6 +911,10 @@ class Playback extends BaseAudioHandler {
       }
 
       final part = await _build(entry, priority: 32, onRequest: letGo);
+      if (hurry && part.remote != null) {
+        // Songs that are only passed by should not load.
+        await Future.any([Future<void>.delayed(_rest), cancelled.future]);
+      }
       if (epoch != _epoch) return await part.release();
       old = _parts;
       _parts = [part];

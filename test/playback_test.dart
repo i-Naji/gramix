@@ -1059,6 +1059,37 @@ void main() {
     expect(b.prefetches, 1);
   });
 
+  test('songs that are only passed by are not loaded', () async {
+    shelf.onDisk = false;
+    await start('ABCDE');
+    await audio.skipToNext();
+    await settle();
+    // The first skip is for real, the ones right after it are on the way.
+    for (var i = 0; i < 3; i++) {
+      unawaited(audio.skipToNext());
+      await settle();
+    }
+    expect(title(), 'E');
+    expect(player.count('set'), 1);
+    await until(() => !audio.loading.value);
+    expect((title(), player.count('set')), ('E', 2));
+    for (final name in ['C', 'D']) {
+      final all = shelf.opened.where((b) => b.name == name);
+      expect(all.map((b) => (b.closed, b.prefetches)).toSet(), {(true, 0)});
+    }
+  });
+
+  test('songs on the phone play at once after quick skips', () async {
+    shelf.onDisk = true;
+    await start('ABCD');
+    await audio.skipToNext();
+    await settle();
+    await audio.skipToNext();
+    await settle();
+    expect((title(), audio.loading.value), ('C', false));
+    expect(player.log, contains('seek 0 2'));
+  });
+
   group('lock screen', () {
     test('shows previous, play or pause, and next', () async {
       await start('AB');
