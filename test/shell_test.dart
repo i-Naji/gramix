@@ -23,6 +23,7 @@ import 'package:gramix/ui/features/settings/connection_title.dart';
 import 'package:gramix/ui/core/line.dart';
 import 'package:gramix/ui/features/settings/proxy_page.dart';
 import 'package:gramix/ui/app.dart';
+import 'package:gramix/ui/core/empty.dart';
 import 'package:gramix/ui/core/glass.dart';
 import 'package:gramix/ui/core/pictures.dart';
 import 'package:gramix/ui/core/theme.dart';
@@ -2844,6 +2845,446 @@ void main() {
         expect(find.text('No matches'), findsOneWidget);
         await leave(tester);
       });
+
+      testWidgets('asks again when the connection is back', (tester) async {
+        await mix(tester);
+        final answer = client.answers['searchMessages']!;
+        client.answers['searchMessages'] = (_) => const Problem('Lost.');
+        await type(tester, 'song');
+        expect(find.text('Lost Tape'), findsNothing);
+        session.change(
+          (s) => s.copyWith(connection: 'connectionStateUpdating'),
+        );
+        await tester.pump();
+        client.answers['searchMessages'] = answer;
+        session.change((s) => s.copyWith(connection: 'connectionStateReady'));
+        await tester.pumpAndSettle();
+        expect(find.text('Lost Tape'), findsOneWidget);
+        await leave(tester);
+      });
+
+      testWidgets('asks again when it fails after the connection is back', (
+        tester,
+      ) async {
+        await mix(tester);
+        final answer = client.answers['searchPublicChats']!;
+        final late = Completer<Json>();
+        client.late['searchPublicChats'] = late.future;
+        await tester.enterText(find.byType(TextField), 'song');
+        await tester.pump(const Duration(milliseconds: 800));
+        session.change(
+          (s) => s.copyWith(connection: 'connectionStateUpdating'),
+        );
+        await tester.pump();
+        session.change((s) => s.copyWith(connection: 'connectionStateReady'));
+        await tester.pump();
+        client.late.clear();
+        client.answers['searchPublicChats'] = answer;
+        late.completeError(const Problem('Lost.'));
+        await tester.pumpAndSettle();
+        expect(client.asked('searchPublicChats'), hasLength(2));
+        expect(find.text('Channels and groups'), findsOneWidget);
+        await leave(tester);
+      });
+
+      testWidgets('hiding the archive takes the old answer away', (
+        tester,
+      ) async {
+        await mix(tester);
+        await library.hideArchive(false);
+        await type(tester, 'song');
+        expect(find.text('Lost Tape'), findsOneWidget);
+        client.answers['searchMessages'] = (_) => const Problem('Lost.');
+        await library.hideArchive(true);
+        await tester.pumpAndSettle(const Duration(milliseconds: 500));
+        expect(find.text('Song 1'), findsOneWidget);
+        expect(find.text('Lost Tape'), findsNothing);
+        await leave(tester);
+      });
+
+      testWidgets('stops asking for words that were changed', (tester) async {
+        await mix(tester);
+        final late = Completer<Json>();
+        client.late['searchMessages'] = late.future;
+        await tester.enterText(find.byType(TextField), 'song');
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.enterText(find.byType(TextField), '');
+        await tester.pump(const Duration(milliseconds: 800));
+        late.complete({'messages': <Json>[], 'next_offset': 'more'});
+        await tester.pumpAndSettle();
+        expect(client.asked('searchMessages'), hasLength(1));
+        await leave(tester);
+      });
+
+      testWidgets('goes on when a page has nothing new', (tester) async {
+        await mix(tester);
+        final twin = audioPost(6, 'Song 1');
+        twin['content']['audio']['audio']['remote']['unique_id'] = 'u1-1';
+        client.answers['searchMessages'] = (r) => r['offset'] == ''
+            ? {
+                'messages': [twin],
+                'next_offset': 'more',
+              }
+            : {
+                'messages': [audioPost(5, 'Lost Tape')],
+                'next_offset': '',
+              };
+        await type(tester, 'song');
+        expect(find.text('Lost Tape'), findsOneWidget);
+        await leave(tester);
+      });
+
+      testWidgets('a filter leaves Telegram out', (tester) async {
+        await mix(tester);
+        await tester.tap(find.byTooltip('Filter songs'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Under 5 min'));
+        await tester.pump();
+        await tester.tap(find.text('Show songs'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(Pill, 'All'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Pill>(find.widgetWithText(Pill, 'All')).on,
+          isTrue,
+        );
+        expect(find.byTooltip('Filter songs, 1 on'), findsOneWidget);
+        await type(tester, 'song');
+        expect(find.text('Song 1'), findsOneWidget);
+        expect(find.text('Lost Tape'), findsNothing);
+        expect(client.asked('searchMessages'), isEmpty);
+        await leave(tester);
+      });
+
+      testWidgets('asks nothing for one letter or for an artist', (
+        tester,
+      ) async {
+        await mix(tester);
+        await type(tester, 's');
+        await tester.tap(find.widgetWithText(Pill, 'Artists'));
+        await tester.pumpAndSettle();
+        await type(tester, 'raha');
+        expect(find.byType(ArtistRow), findsOneWidget);
+        expect(client.asked('searchMessages'), isEmpty);
+        await leave(tester);
+      });
+    });
+
+    testWidgets('has the music of your friends', (tester) async {
+      await open(tester);
+      final audio = audioPost(1, 'Pine')['content']['audio'];
+      client
+        ..answers['getContacts'] = ((_) => {
+          'user_ids': [5],
+        })
+        ..answers['getUserFullInfo'] = ((_) => {'first_profile_audio': audio})
+        ..answers['getUserProfileAudios'] = ((r) => {
+          'audios': [if (r['offset'] == 0) audio],
+        })
+        ..answers['getChat'] = ((_) => {
+          'id': 5,
+          'title': 'Sara',
+          'type': {'@type': 'chatTypePrivate', 'user_id': 5},
+        });
+      await tester.tap(find.text("Friends' music"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sara'));
+      await tester.pumpAndSettle();
+      expect(find.text('Music on their profile'), findsOneWidget);
+      expect(find.text('Join group'), findsNothing);
+      await tester.tap(find.text('Pine'));
+      await wait(tester);
+      expect(queued(), ['Pine']);
+      await leave(tester);
+    });
+
+    testWidgets('fits large text', (tester) async {
+      await open(tester, text: 2);
+      await type(tester, 'radio');
+      await tester.tap(find.text('Far Radio'));
+      await tester.pumpAndSettle();
+      await leave(tester);
+    });
+  });
+
+  group('from the menu of a song', () {
+    const channel = -1000000000005;
+    Post post({bool mine = false, int comments = 0}) => (
+      parts: const [],
+      views: 90,
+      comments: comments,
+      open: true,
+      reactions: [(emoji: '🔥', count: mine ? 8 : 7, mine: mine, plain: true)],
+    );
+    Json chat(int id, {bool isChannel = false}) => {
+      'id': id,
+      'title': id == channel ? 'Tapes' : 'Sara',
+      'type': id == channel
+          ? {'@type': 'chatTypeSupergroup', 'is_channel': true}
+          : {'@type': 'chatTypePrivate', 'user_id': id},
+    };
+
+    Future<void> open(WidgetTester tester, {double text = 1}) async {
+      await show(
+        tester,
+        songs: [song(1, chat: channel)],
+        text: text,
+      );
+      await library.save(const [], chats: const [Chat(channel, 'Tapes')]);
+      client
+        ..post = post()
+        ..answers['getChat'] = ((r) => chat(r['chat_id'] as int))
+        ..answers['getMe'] = ((_) => {'id': 9})
+        ..answers['getMessage'] = ((_) => {
+          'id': 1,
+          'chat_id': channel,
+          'content': {
+            '@type': 'messageAudio',
+            'audio': {
+              'audio': {
+                'id': 1,
+                'size': 1,
+                'remote': {'id': 'r', 'unique_id': 'u$channel-1'},
+              },
+            },
+          },
+        });
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      await tester.tap(tab('Chats'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tapes').last);
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Song 1'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a tap on a reaction adds yours, and takes it off', (
+      tester,
+    ) async {
+      await open(tester);
+      client.post = post(mine: true);
+      await tester.tap(find.text('🔥 7'));
+      await tester.pumpAndSettle();
+      expect(client.asked('addMessageReaction'), hasLength(1));
+      client.post = post();
+      await tester.tap(find.text('🔥 8'));
+      await tester.pumpAndSettle();
+      expect(client.asked('removeMessageReaction'), hasLength(1));
+      expect(find.text('🔥 7'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('another reaction can be picked', (tester) async {
+      await open(tester);
+      client.answers['getMessageAvailableReactions'] = (_) => {
+        'top_reactions': [
+          {
+            'type': {'@type': 'reactionTypeEmoji', 'emoji': '👍'},
+            'needs_premium': false,
+          },
+        ],
+        'are_tags': false,
+      };
+      await tester.tap(find.byTooltip('Add a reaction'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('👍'));
+      await tester.pumpAndSettle();
+      expect(
+        client.asked('addMessageReaction').single['reaction_type']['emoji'],
+        '👍',
+      );
+      await leave(tester);
+    });
+
+    testWidgets('a song is sent only after you say yes', (tester) async {
+      await open(tester);
+      client
+        ..answers['getChats'] = ((_) => {
+          'chat_ids': [5],
+        })
+        ..answers['getMessageProperties'] = ((_) => {'can_be_forwarded': true})
+        ..answers['forwardMessages'] = ((_) {
+          scheduleMicrotask(
+            () => client.posts.add({
+              '@type': 'updateMessageSendSucceeded',
+              'old_message_id': 3,
+              'message': {'id': 9, 'chat_id': 5},
+            }),
+          );
+          return {
+            'messages': [
+              {'id': 3},
+            ],
+          };
+        });
+      Future<void> pick() async {
+        await tester.ensureVisible(find.text('Send to a chat'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Send to a chat'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sara'));
+        await tester.pumpAndSettle();
+        expect(find.text('Send to Sara?'), findsOneWidget);
+      }
+
+      await pick();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(client.asked('forwardMessages'), isEmpty);
+      await tester.longPress(find.text('Song 1'));
+      await tester.pumpAndSettle();
+      await pick();
+      await tester.tap(find.text('Send'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(client.asked('forwardMessages').single['chat_id'], 5);
+      expect(find.text('Sent to Sara'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      await leave(tester);
+    });
+
+    testWidgets('comments can be read and written', (tester) async {
+      await open(tester);
+      Json said(int id, String text) => {
+        'id': id,
+        'chat_id': 6,
+        'date': 1,
+        'sender_id': {'@type': 'messageSenderUser', 'user_id': 5},
+        'content': {
+          '@type': 'messageText',
+          'text': {'text': text},
+        },
+      };
+      client
+        ..answers['getMessageThread'] = ((_) => {
+          'chat_id': 6,
+          'message_thread_id': 2,
+          'messages': <Json>[],
+        })
+        ..answers['getUser'] = ((_) => {'id': 5, 'first_name': 'Sara'})
+        ..answers['getMessageThreadHistory'] = ((r) => {
+          'messages': [if (r['from_message_id'] == 0) said(4, 'So good')],
+        })
+        ..answers['sendMessage'] = ((_) {
+          scheduleMicrotask(
+            () => client.posts.add({
+              '@type': 'updateMessageSendSucceeded',
+              'old_message_id': 7,
+              'message': {'id': 9, 'chat_id': 6},
+            }),
+          );
+          return said(7, 'Agreed');
+        });
+      expect(find.text('Write a comment'), findsNothing);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.text('Play').last),
+      );
+      unawaited(scope.read(settingsProvider.notifier).set('posts', true));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Write a comment'));
+      await tester.pumpAndSettle();
+      expect(find.text('So good'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Agreed');
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(client.asked('sendMessage'), hasLength(1));
+      expect(find.text('Agreed'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('large text still fits', (tester) async {
+      await open(tester, text: 2);
+      await leave(tester);
+    });
+  });
+
+  group('before the first song', () {
+    void status(IndexStage stage) =>
+        (session.sync.status as ValueNotifier<IndexStatus>).value = (
+          stage: stage,
+          until: null,
+        );
+    Future<void> settle(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('home and chats show that the search goes on', (tester) async {
+      await show(tester, songs: const []);
+      status(IndexStage.running);
+      await settle(tester);
+      expect(find.text('Looking for music'), findsOneWidget);
+      expect(find.byType(EmptyLines), findsOneWidget);
+      expect(find.text('No music here yet'), findsNothing);
+      await tester.tap(tab('Chats'));
+      await settle(tester);
+      expect(find.text('Looking for music'), findsOneWidget);
+      expect(find.text('No music found'), findsNothing);
+      await leave(tester);
+    });
+
+    testWidgets('without a connection they say what it waits for', (
+      tester,
+    ) async {
+      await show(tester, songs: const []);
+      status(IndexStage.idle);
+      await settle(tester);
+      expect(find.text('Waiting for a connection'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('a search that stopped can go on', (tester) async {
+      await show(tester, songs: const []);
+      status(IndexStage.failed);
+      await settle(tester);
+      expect(find.text('The search stopped'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('a damaged list is not still loading', (tester) async {
+      await show(
+        tester,
+        songs: const [],
+        home: ProviderScope(
+          overrides: [
+            chatsProvider.overrideWithValue(
+              const AsyncError('damaged', StackTrace.empty),
+            ),
+          ],
+          child: const CustomScrollView(
+            slivers: [FirstSearch(none: Empty(Icons.abc, 'None', ''))],
+          ),
+        ),
+      );
+      status(IndexStage.damaged);
+      await settle(tester);
+      expect(find.byType(EmptyLines), findsNothing);
+      expect(find.textContaining('is damaged'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('only a search that is done says there is nothing', (
+      tester,
+    ) async {
+      await show(tester, songs: const []);
+      status(IndexStage.done);
+      await settle(tester);
+      expect(find.text('No music here yet'), findsOneWidget);
+      expect(find.byType(EmptyLines), findsNothing);
+      await leave(tester);
+    });
+
+    testWidgets('large text fits on a small phone', (tester) async {
+      await show(tester, songs: const [], text: 2, size: const Size(320, 568));
+      for (final stage in IndexStage.values) {
+        status(stage);
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+      }
+      await leave(tester);
     });
   });
 }

@@ -165,6 +165,7 @@ class Playback extends BaseAudioHandler {
     _player?.setVolume(on ? 0 : 1).ignore();
   }
 
+  AudioPlayer? get currentPlayer => _player;
   AudioPlayer get player => _player ??= _start(_createPlayer());
 
   ValueListenable<PlayQueue<Playable>> get playQueue => _queue;

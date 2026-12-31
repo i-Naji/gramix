@@ -810,6 +810,10 @@ class Library {
   String _list(Within within) =>
       '${within.playlist} ${within.liked} ${within.saved}';
 
+  Stream<List<Song>> newest(int limit) => _find(
+    limit: limit,
+  ).watch().map((rows) => [for (final row in rows) _song(row)]);
+
   SimpleSelectStatement<$SongsTable, SongRow> _find({
     String query = '',
     Within within = const Within(),
