@@ -14,7 +14,7 @@ void main() {
   late FakeTdlib td;
   late TelegramBytes bytes;
 
-  Future<void> start(int size, {int stallMs = 2000}) async {
+  Future<void> start(int size, {int stallMs = 2000, int lostMs = 3000}) async {
     td = await FakeTdlib.create(size);
     bytes = TelegramBytes(
       td.call,
@@ -22,6 +22,7 @@ void main() {
       td.updates,
       stall: Duration(milliseconds: stallMs),
       patience: const Duration(milliseconds: 50),
+      lost: Duration(milliseconds: lostMs),
     );
     addTearDown(() async {
       await bytes.cancel();
@@ -109,6 +110,76 @@ void main() {
     td.online = false;
     Timer(const Duration(milliseconds: 400), () => td.online = true);
     expect(await all(0, 2 * mib), td.data);
+  });
+
+  test('a part that hangs is asked for again', () async {
+    await start(4 * mib, lostMs: 100);
+    td.stuck.addAll([0, 40]);
+    final watch = Stopwatch()..start();
+    expect(await all(0, 4 * mib), td.data);
+    expect(watch.elapsedMilliseconds, lessThan(1500));
+    final asked = td.sent('downloadFile').map((r) => r['offset']);
+    expect(asked.first, 0);
+    expect(asked.length, inInclusiveRange(2, 3));
+  });
+
+  test('a part of the next song that hangs is too, within its limit', () async {
+    await start(4 * mib, lostMs: 100);
+    td.stuck.add(3);
+    await bytes.prefetch();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    final last = td.sent('downloadFile').last;
+    expect((last['offset'], last['limit']), (3 * 16384, mib - 3 * 16384));
+    // That was all of it, so nothing more is asked.
+    expect(td.sent('downloadFile').length, 2);
+  });
+
+  test('a part that hangs is left to a newer reader of the song', () async {
+    td = await FakeTdlib.create(4 * mib);
+    addTearDown(td.dispose);
+    final gate = Completer<void>();
+    var held = false;
+    bytes = TelegramBytes(
+      (request) async {
+        if (request['@type'] == 'cancelDownloadFile' && !gate.isCompleted) {
+          held = true;
+          await gate.future;
+          return {'@type': 'ok'};
+        }
+        return td.call(request);
+      },
+      td.song,
+      td.updates,
+      lost: const Duration(milliseconds: 50),
+    );
+    addTearDown(bytes.cancel);
+    td.stuck.add(3);
+    await bytes.prefetch();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(held, isTrue);
+    final newer = TelegramBytes(
+      td.call,
+      td.song,
+      td.updates,
+      lost: const Duration(hours: 1),
+    );
+    addTearDown(newer.cancel);
+    await newer.prefetch(bytes: 3 * mib);
+    final asked = td.sent('downloadFile').length;
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(td.sent('downloadFile').length, asked);
+    expect(td.limit, 3 * mib);
+  });
+
+  test('a slow download is left alone', () async {
+    await start(mib, lostMs: 100);
+    td
+      ..every = const Duration(milliseconds: 60)
+      ..burst = 1;
+    await bytes.read(0, 1000, () => true);
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    expect(td.sent('cancelDownloadFile'), isEmpty);
   });
 
   test('a long outage says the connection stalled', () async {

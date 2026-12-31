@@ -22,6 +22,7 @@ class TelegramBytes implements RemoteBytes {
     this._priority = 32,
     this.stall = const Duration(seconds: 30),
     this.patience = const Duration(seconds: 1),
+    this.lost = const Duration(seconds: 3),
   });
 
   final Invoke call;
@@ -33,6 +34,9 @@ class TelegramBytes implements RemoteBytes {
 
   /// How long a reader waits before it moves the download again.
   final Duration patience;
+
+  /// How long one part may be missing while later ones arrive.
+  final Duration lost;
 
   static const _enough = 16 * 1024;
   static const _near = 512 * 1024;
@@ -64,6 +68,15 @@ class TelegramBytes implements RemoteBytes {
   Completer<void> _change = Completer();
   bool _cancelled = false;
   int _priority;
+
+  /// Where the first missing byte is, how long that has not moved, and how
+  /// much was here when it did.
+  int _front = -1, _before = 0;
+  final _stuck = Stopwatch()..start();
+  Timer? _watch;
+
+  /// How often the missing part was asked for again.
+  int _again = 0;
 
   int? _window;
   int _limit = 0;
@@ -190,6 +203,7 @@ class TelegramBytes implements RemoteBytes {
     _window = offset;
     _limit = limit;
     _sinceAsk.reset();
+    _watch ??= Timer.periodic(lost ~/ 6, (_) => unawaited(_unblock()));
     try {
       _absorb(
         await call({
@@ -205,6 +219,36 @@ class TelegramBytes implements RemoteBytes {
       _window = null;
       _mine = false;
       rethrow;
+    }
+  }
+
+  /// TDLib loads many parts at once. If the connection of one of them hangs,
+  /// it can wait for that part for half a minute, while all later ones are
+  /// here. A new download asks for it again and keeps the others.
+  Future<void> _unblock() async {
+    final at = _front, window = _window, limit = _limit;
+    if (_complete || _cancelled) return _watch?.cancel();
+    if (!_active || !_mine || window == null || at < window) return;
+    if (_owners[song.fileId] != this) return;
+    final left = _limit == 0 ? 0 : window + _limit - at;
+    if (at >= length || left < 0 || (_limit > 0 && left == 0)) return;
+    final wait = lost * (_waiting > 0 ? 1 : 3) * (1 << min(_again, 3));
+    final passed = _size - _before >= 128 * 1024;
+    if (_stuck.elapsed < wait || !passed && _silence.elapsed < lost * 2) return;
+    _again++;
+    _stuck.reset();
+    _sinceAsk.reset();
+    try {
+      await call({
+        '@type': 'cancelDownloadFile',
+        'file_id': song.fileId,
+        'only_if_pending': false,
+      });
+      // A reader may have moved it meanwhile, or another one of this song.
+      if (_cancelled || _window != window || _limit != limit) return;
+      if (_owners[song.fileId] == this) await _ask(at, left);
+    } catch (_) {
+      // Whoever waits for it asks again.
     }
   }
 
@@ -256,6 +300,12 @@ class TelegramBytes implements RemoteBytes {
     _offset = local['download_offset'] as int? ?? 0;
     _prefix = local['downloaded_prefix_size'] as int? ?? 0;
     final size = local['downloaded_size'] as int? ?? 0;
+    if (_offset + _prefix != _front) {
+      _front = _offset + _prefix;
+      _before = size;
+      _again = 0;
+      _stuck.reset();
+    }
     if (size > _size) {
       _silence.reset();
       _stalled = false;
@@ -276,6 +326,7 @@ class TelegramBytes implements RemoteBytes {
   Future<void> cancel() async {
     if (_cancelled) return;
     _cancelled = true;
+    _watch?.cancel();
     _wake();
     await _subscription?.cancel();
     if (_owners[song.fileId] != this) return;

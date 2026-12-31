@@ -41,6 +41,9 @@ class FakeTdlib {
 
   int failures = 0;
 
+  /// Parts whose connection hangs, until the download is started again.
+  final stuck = <int>{};
+
   Song get song => Song(
     messageId: 1,
     fileId: 5,
@@ -92,6 +95,7 @@ class FakeTdlib {
         return file;
       case 'cancelDownloadFile':
         active = false;
+        stuck.clear();
     }
     return {'@type': 'ok'};
   }
@@ -107,11 +111,11 @@ class FakeTdlib {
     final end = limit == 0 ? data.length : min(offset + limit, data.length);
     for (var n = 0; n < burst; n++) {
       var at = offset ~/ part;
-      while (at * part < end && _have.contains(at)) {
+      while (at * part < end && (_have.contains(at) || stuck.contains(at))) {
         at++;
       }
       if (at * part >= end) {
-        active = false;
+        active = stuck.isNotEmpty;
         break;
       }
       final from = at * part, to = min(from + part, data.length);
