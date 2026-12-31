@@ -100,21 +100,17 @@ void main() {
     );
   }
 
-  test(
-    'native TDLib is not opened twice at once',
-    () async {
-      final tg = await Telegram.open();
-      addTearDown(() async => Tdlib.instance?.close());
-      const patience = Duration(milliseconds: 100);
-      await expectLater(
-        Telegram.open(patience: patience),
-        throwsA(isA<Problem>()),
-      );
-      await tg.close();
-      await (await Telegram.open(patience: patience)).close();
-    },
-    skip: !(Platform.isLinux || Platform.isMacOS),
-  );
+  test('native TDLib is not opened twice at once', () async {
+    final tg = await Telegram.open();
+    addTearDown(() async => Tdlib.instance?.close());
+    const patience = Duration(milliseconds: 100);
+    await expectLater(
+      Telegram.open(patience: patience),
+      throwsA(isA<Problem>()),
+    );
+    await tg.close();
+    await (await Telegram.open(patience: patience)).close();
+  }, skip: !(Platform.isLinux || Platform.isMacOS));
 
   test(
     'native TDLib drops the proxy it remembers for a direct connection',

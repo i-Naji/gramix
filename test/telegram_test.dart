@@ -206,7 +206,7 @@ void main() {
         (r) => r['@type'] == 'pingProxy' ? Completer<Json>().future : answer(r),
         null,
         {'@type': 'params'},
-      ).then((_) {}, onError: (Object e) => problem = e).ignore();
+      ).then<void>((_) {}, onError: (Object e) => problem = e).ignore();
       await tester.pump(const Duration(seconds: 15));
       expect((problem, log.last), (null, 'networkTypeOther'));
       await tester.pump(const Duration(seconds: 1));
