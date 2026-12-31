@@ -703,12 +703,16 @@ class SessionController extends Notifier<SessionState> {
           proxy: proxy?.parameters,
           wait: _library == null,
         );
-      } catch (_) {
-        if (again || !_isEnding(client)) rethrow;
+      } catch (error) {
+        // Without songs there is no account yet, only the start of a sign in.
+        final empty = error is WrongKey && !await _hasLibrary();
+        if (again || !empty && !_isEnding(client)) rethrow;
         // There is nobody to tell, so the old session just goes.
         if (!stale()) await _finishSession(client, tell: false);
         client = null;
-        rethrow;
+        if (!empty) rethrow;
+        if (stale()) return;
+        return await _open(again: true);
       }
       if (stale()) return;
       final left = _library == null && _wasAsked(await _leaving);

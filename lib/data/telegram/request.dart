@@ -37,6 +37,14 @@ class NotFound extends Problem {
   const NotFound() : super('This is no longer on Telegram.');
 }
 
+/// The key on this phone doesn't open the files of the account.
+class WrongKey extends Problem {
+  const WrongKey()
+    : super(
+        'The saved login can\'t be opened. Sign out in the settings, then sign in again.',
+      );
+}
+
 class SongGone extends Problem {
   const SongGone() : super('This song is no longer on Telegram.');
 }
@@ -53,6 +61,9 @@ Future<Json> checked(Invoke invoke, Json args) async {
       );
     }
     if (response['code'] == 404) throw const NotFound();
+    if (response['code'] == 401 && args['@type'] == 'setTdlibParameters') {
+      throw const WrongKey();
+    }
     final reason = response['message'].toString();
     final wait = _wait.firstMatch(reason);
     if (wait != null) throw FloodWait(Duration(seconds: int.parse(wait[1]!)));

@@ -69,6 +69,14 @@ class _Order extends TestFlutterSecureStoragePlatform {
   }
 }
 
+/// Its old files were made with another key.
+class _Locked extends FakeClient {
+  Directory? old;
+  @override
+  Object? get failure =>
+      old?.existsSync() ?? false ? const WrongKey() : super.failure;
+}
+
 /// A file that doesn't open the first few times.
 class _Shut extends Library {
   _Shut(super.db);
@@ -630,6 +638,18 @@ void main() {
     });
   });
 
+  test('the start of a sign in that can not be opened begins again', () async {
+    final session = await start(telegram: _Locked());
+    final files = Directory('${folder.path}/session')..createSync();
+    (client as _Locked).old = files;
+    await store.write(key: 'key', value: 'old');
+    expect(await session.connect(), isTrue);
+    expect((opened, files.existsSync()), (2, false));
+    expect(client.key, isNot('old'));
+    expect(await store.read(key: 'key'), client.key);
+    expect(now().stage, SessionStage.signingIn);
+  });
+
   test('a new sign-in step clears the last error', () async {
     final session = await start();
     await session.connect();
@@ -940,6 +960,34 @@ void main() {
       expect(base.existsSync(), isFalse);
       expect(File('${folder.path}/queue.json').existsSync(), isFalse);
       await session.disconnect();
+    });
+
+    test('whose login can not be opened is kept until the sign out', () async {
+      folder = await Directory.systemTemp.createTemp('gramix-session-');
+      final mine = folder;
+      addTearDown(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await mine.delete(recursive: true);
+      });
+      final old = Library(
+        LibraryDb(NativeDatabase(File('${folder.path}/library.sqlite'))),
+      );
+      await old.save([song(1)]);
+      await old.close();
+      final files = Directory('${folder.path}/session')..createSync();
+      final session = await start(
+        data: folder,
+        telegram: _Locked()..old = files,
+      );
+      await until(() => now().issue != null);
+      expect(now().issue, contains('Sign out in the settings'));
+      expect(now().stage, SessionStage.offline);
+      expect((opened, files.existsSync()), (1, true));
+      expect(await now().library!.library.page(), hasLength(1));
+      expect(await session.signOut(), isTrue);
+      expect((files.existsSync(), base.existsSync()), (false, false));
+      expect(await session.connect(), isTrue);
+      expect(now().stage, SessionStage.signingIn);
     });
 
     group('that does not open', () {

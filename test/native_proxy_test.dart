@@ -100,6 +100,41 @@ void main() {
     );
   }
 
+  test('native TDLib says that a key is wrong, and keeps the files', () async {
+    final folder = await Directory.systemTemp.createTemp('gramix-test-');
+    addTearDown(() async {
+      await Tdlib.instance?.close();
+      await folder.delete(recursive: true);
+    });
+    final right = newKey();
+    for (final key in [right, newKey(), right]) {
+      final tg = await Telegram.open();
+      unawaited(
+        tg.client.raw
+            .invoke({
+              '@type': 'setNetworkType',
+              'type': {'@type': 'networkTypeNone'},
+            })
+            .then((_) {}, onError: (Object _) {}),
+      );
+      final opened = tg.call({
+        '@type': 'setTdlibParameters',
+        'database_directory': folder.path,
+        'database_encryption_key': key,
+        'use_file_database': true,
+        'api_id': 123456,
+        'api_hash': '00000000000000000000000000000000',
+        'system_language_code': 'en',
+        'device_model': 'Offline test',
+        'application_version': '0.1',
+      });
+      key == right
+          ? expect((await opened)['@type'], 'ok')
+          : await expectLater(opened, throwsA(isA<WrongKey>()));
+      await tg.close();
+    }
+  }, skip: !(Platform.isLinux || Platform.isMacOS));
+
   test('native TDLib is heard again after its receiver stopped', () async {
     final transport = _Breaking();
     await Tdlib.start(transport: transport, logVerbosityLevel: 0);
