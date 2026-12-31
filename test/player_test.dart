@@ -7,9 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/telegram/song.dart';
+import 'package:gramix/playback/mix.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/features/library/feed.dart';
 import 'package:gramix/ui/features/player/full_player.dart';
+import 'package:gramix/ui/features/player/seek_bar.dart';
 import 'package:gramix/ui/features/player/wave_bar.dart';
 
 import 'fake_player.dart';
@@ -364,6 +367,77 @@ void main() {
         reason: text,
       );
     }
+  });
+
+  group('a mixed song', () {
+    const mix = Mix(
+      from: Duration(seconds: 10),
+      to: Duration(seconds: 190),
+      into: Duration(seconds: 19),
+      out: Duration(seconds: 172),
+    );
+
+    testWidgets('shows and seeks only in what is heard', (tester) async {
+      await show(tester, 'A');
+      expect(find.text('3:20'), findsOneWidget);
+      audio.mix.value = mix;
+      await tester.runAsync(() => audio.seek(const Duration(seconds: 100)));
+      player.tick();
+      await tester.runAsync(pumpEventQueue);
+      await tester.pump();
+      expect(find.text('3:00'), findsOneWidget);
+      expect(find.text('1:30'), findsOneWidget);
+      // The left end is where the song is first heard.
+      final bar = tester.getRect(find.byType(WaveBar));
+      await tester.tapAt(bar.topLeft + const Offset(0, 24));
+      await tester.runAsync(pumpEventQueue);
+      expect(audio.position.inSeconds, 10);
+      await tester.tapAt(bar.topRight + const Offset(-.5, 24));
+      await tester.runAsync(pumpEventQueue);
+      expect(audio.position.inSeconds, closeTo(190, 1));
+    });
+
+    testWidgets('keeps its bar under the finger', (tester) async {
+      await show(tester, 'A');
+      audio.mix.value = mix;
+      await tester.pump();
+      final bar = tester.getRect(find.byType(WaveBar));
+      final finger = await tester.startGesture(
+        bar.topLeft + const Offset(40, 24),
+      );
+      await finger.moveBy(const Offset(40, 0));
+      await finger.moveTo(bar.topLeft + Offset(bar.width / 2, 24));
+      audio.mix.value = null;
+      await tester.pump();
+      expect(find.text('3:00'), findsOneWidget);
+      await finger.up();
+      await tester.runAsync(pumpEventQueue);
+      await tester.pump();
+      expect(audio.position.inSeconds, closeTo(100, 1));
+      expect(find.text('3:20'), findsOneWidget);
+    });
+
+    testWidgets('is forgotten with the next song', (tester) async {
+      await show(tester, 'AB');
+      audio.mix.value = mix;
+      await tap(tester, 'Next');
+      expect(audio.mix.value, isNull);
+    });
+
+    test('knows which parts two songs share', () {
+      expect(mix.shared, [(start: 0.0, end: .05), (start: .9, end: 1.0)]);
+      expect(const Mix(to: Duration(seconds: 9)).shared, isEmpty);
+      expect(const Mix(to: Duration.zero).shared, isEmpty);
+    });
+
+    test('even the shortest change colours a bar', () {
+      const spans = [(start: .5, end: .5001)];
+      final seen = [
+        for (var i = 0; i < 58; i++)
+          if (mixed(Look.dark, spans, (i + .5) / 58, near: .5 / 58) != null) i,
+      ];
+      expect(seen, hasLength(1));
+    });
   });
 
   test('a song always has the same wave', () {

@@ -246,7 +246,8 @@ class MiniFace extends StatelessWidget {
             key: ValueKey(song.key),
             length: length ?? Duration.zero,
             height: 44,
-            paint: (at, loaded) => LinePainter(look, at: at, loaded: loaded),
+            paint: (at, loaded, shared) =>
+                LinePainter(look, at: at, loaded: loaded, shared: shared),
             builder: (track, at, all) => Row(
               children: [
                 at,

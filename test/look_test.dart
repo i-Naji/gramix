@@ -19,6 +19,10 @@ void main() {
         }
         final least = look.sky.contains(behind) ? 3.0 : 4.5;
         expect(contrast(look.accent, behind), greaterThan(least));
+        final (left, right) = look.mix;
+        for (final magic in [left, right]) {
+          expect(contrast(magic, behind), greaterThan(3), reason: '$magic');
+        }
       }
       expect(contrast(look.danger, look.paper), greaterThan(4.5));
       expect(contrast(Colors.white, look.fill), greaterThan(4.5));

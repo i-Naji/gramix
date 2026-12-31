@@ -22,6 +22,7 @@ class Look extends ThemeExtension<Look> {
     required this.card,
     required this.tint,
     required this.onTint,
+    required this.mix,
   });
 
   static const dark = Look(
@@ -44,6 +45,7 @@ class Look extends ThemeExtension<Look> {
     card: Color(0xff0b2144),
     tint: Color(0xff0a4a8c),
     onTint: Colors.white,
+    mix: (Color(0xffa98bff), Color(0xffff7fd1)),
   );
   static const light = Look(
     accent: Color(0xff0057b8),
@@ -65,6 +67,7 @@ class Look extends ThemeExtension<Look> {
     card: Colors.white,
     tint: Color(0xffdcebff),
     onTint: Color(0xff0057b8),
+    mix: (Color(0xff6b3fe0), Color(0xffc22b8c)),
   );
 
   /// For icons and text.
@@ -89,6 +92,9 @@ class Look extends ThemeExtension<Look> {
   final Color card;
 
   final Color tint, onTint;
+
+  /// Where two songs are mixed, from left to right.
+  final (Color, Color) mix;
 
   /// For text on [light] glass, which can lie over a dark cover.
   static final lightGlass = light.copyWith(
@@ -117,12 +123,14 @@ class Look extends ThemeExtension<Look> {
     card: card,
     tint: tint,
     onTint: onTint,
+    mix: mix,
   );
 
   @override
   Look lerp(Look? other, double t) {
     if (other == null) return this;
     Color mix(Color a, Color b) => Color.lerp(a, b, t)!;
+    final (left, right) = this.mix;
     return Look(
       accent: mix(accent, other.accent),
       fill: mix(fill, other.fill),
@@ -143,6 +151,7 @@ class Look extends ThemeExtension<Look> {
       card: mix(card, other.card),
       tint: mix(tint, other.tint),
       onTint: mix(onTint, other.onTint),
+      mix: (mix(left, other.mix.$1), mix(right, other.mix.$2)),
     );
   }
 }

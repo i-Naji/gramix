@@ -155,6 +155,17 @@ class SettingsPage extends ConsumerWidget {
                     MaterialPageRoute<void>(builder: (_) => const SongsPage()),
                   ),
                 ),
+              SwitchListTile(
+                value: ref.watch(mixesProvider),
+                onChanged: (on) =>
+                    ref.read(settingsProvider.notifier).set('mix', on),
+                secondary: Icon(
+                  Icons.multiple_stop_rounded,
+                  color: context.look.accent,
+                ),
+                title: const Line.title('Mix songs', size: 16),
+                subtitle: const Text('The end of a song blends into the next'),
+              ),
               GroupRow(
                 icon: Icons.contrast_rounded,
                 title: 'Look',

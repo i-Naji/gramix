@@ -1,11 +1,28 @@
 import 'dart:async';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:gramix/playback/mix.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/ui/core/clock.dart';
 import 'package:gramix/ui/core/look.dart';
 
-/// Seeks by tap and drag. [paint] and [builder] decide how it looks.
+typedef Span = ({double start, double end});
+
+/// The colour at [part] of the bar if two songs are mixed there.
+Color? mixed(Look look, List<Span> spans, double part, {double near = 0}) {
+  for (final (:start, :end) in spans) {
+    if (part + near <= start || part - near >= end) continue;
+    final (left, right) = look.mix;
+    final along = end > start ? (part - start) / (end - start) : 0.0;
+    return Color.lerp(left, right, along.clamp(0.0, 1.0));
+  }
+  return null;
+}
+
+/// Seeks by tap and drag. [paint] and [builder] decide how it looks. Of a
+/// song that is mixed it shows only what is heard.
 class SeekBar extends StatefulWidget {
   const SeekBar(
     this.audio, {
@@ -18,7 +35,8 @@ class SeekBar extends StatefulWidget {
   final Playback audio;
   final Duration length;
   final double height;
-  final CustomPainter Function(double at, double loaded) paint;
+  final CustomPainter Function(double at, double loaded, List<Span> shared)
+  paint;
   final Widget Function(Widget track, Widget at, Widget all) builder;
   @override
   State<SeekBar> createState() => _SeekBarState();
@@ -27,10 +45,15 @@ class SeekBar extends StatefulWidget {
 class _SeekBarState extends State<SeekBar> {
   double? _drag;
 
-  int get _max => widget.length.inMilliseconds;
+  /// The bar does not change under the finger.
+  Mix? _held;
+
+  Mix? get _mix => _drag == null ? widget.audio.mix.value : _held;
+  int get _from => _mix?.from.inMilliseconds ?? 0;
+  int get _max => (_mix?.length ?? widget.length).inMilliseconds;
 
   void _seek(double part) => unawaited(
-    widget.audio.seek(Duration(milliseconds: (part * _max).round())),
+    widget.audio.seek(Duration(milliseconds: _from + (part * _max).round())),
   );
 
   Widget _time(String text) => ExcludeSemantics(
@@ -53,20 +76,22 @@ class _SeekBarState extends State<SeekBar> {
       stream: TickerMode.valuesOf(context).enabled
           ? widget.audio.positions
           : null,
-      builder: (context, _) => ValueListenableBuilder(
-        valueListenable: widget.audio.loaded,
-        builder: (context, loaded, _) {
+      builder: (context, _) => ListenableBuilder(
+        listenable: Listenable.merge([widget.audio.loaded, widget.audio.mix]),
+        builder: (context, _) {
+          final all = widget.length.inMilliseconds;
+          final loaded = _max == 0
+              ? 0.0
+              : (widget.audio.loaded.value * all - _from) / _max;
           final at = _max == 0
               ? 0.0
-              : (_drag ?? widget.audio.position.inMilliseconds / _max).clamp(
-                  0.0,
-                  1.0,
-                );
-          final seconds = (at * _max) ~/ 1000, all = _max ~/ 1000;
+              : (_drag ?? (widget.audio.position.inMilliseconds - _from) / _max)
+                    .clamp(0.0, 1.0);
+          final seconds = (at * _max) ~/ 1000;
           return widget.builder(
             _track(at, loaded.clamp(0.0, 1.0)),
             _time(clock(seconds)),
-            _time(clock(all)),
+            _time(clock(_max ~/ 1000)),
           );
         },
       ),
@@ -100,19 +125,21 @@ class _SeekBarState extends State<SeekBar> {
             onTapUp: _max == 0 ? null : (d) => _seek(part(d.localPosition)),
             onHorizontalDragUpdate: _max == 0
                 ? null
-                : (d) => setState(() => _drag = part(d.localPosition)),
+                : (d) => setState(() {
+                    if (_drag == null) _held = widget.audio.mix.value;
+                    _drag = part(d.localPosition);
+                  }),
             onHorizontalDragCancel: () => setState(() => _drag = null),
             onHorizontalDragEnd: (_) {
-              final to = _drag;
+              if (_drag case final to?) _seek(to);
               setState(() => _drag = null);
-              if (to != null) _seek(to);
             },
             child: Stack(
               clipBehavior: Clip.none,
               children: [
                 CustomPaint(
                   size: Size(width, widget.height),
-                  painter: widget.paint(at, loaded),
+                  painter: widget.paint(at, loaded, _mix?.shared ?? const []),
                 ),
                 if (_drag != null)
                   Positioned(
@@ -165,9 +192,15 @@ class _Bubble extends StatelessWidget {
 }
 
 class LinePainter extends CustomPainter {
-  const LinePainter(this.look, {required this.at, required this.loaded});
+  const LinePainter(
+    this.look, {
+    required this.at,
+    required this.loaded,
+    this.shared = const [],
+  });
   final Look look;
   final double at, loaded;
+  final List<Span> shared;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -183,14 +216,33 @@ class LinePainter extends CustomPainter {
     line(1, look.line);
     if (loaded > 0) line(loaded, look.muted.withValues(alpha: .45));
     if (at > 0) line(at, look.accent);
+    final (left, right) = look.mix;
+    for (final (:start, :end) in shared) {
+      // Also the shortest one can be seen.
+      final long = max((size.width - 4) * (end - start), 6.0);
+      final x = min(2 + (size.width - 4) * start, size.width - 2 - long);
+      final box = Rect.fromLTWH(x, y - 2, long, 4);
+      final here = at >= start;
+      canvas.drawLine(
+        Offset(x, y),
+        Offset(x + long, y),
+        Paint()
+          ..strokeWidth = here ? 5 : 4
+          ..strokeCap = StrokeCap.round
+          ..shader = LinearGradient(colors: [left, right]).createShader(box),
+      );
+    }
     canvas.drawCircle(
       Offset(2 + (size.width - 4) * at, y),
       6,
-      Paint()..color = look.accent,
+      Paint()..color = mixed(look, shared, at) ?? look.accent,
     );
   }
 
   @override
   bool shouldRepaint(LinePainter old) =>
-      old.at != at || old.loaded != loaded || old.look != look;
+      old.at != at ||
+      old.loaded != loaded ||
+      old.look != look ||
+      !listEquals(old.shared, shared);
 }

@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/ui/core/line.dart';
@@ -58,14 +59,8 @@ class _WaveBarState extends State<WaveBar> {
       key: ValueKey(widget.song),
       length: widget.length,
       height: 48,
-      paint: (at, loaded) => _Wave(
-        _wave,
-        at: at,
-        loaded: loaded,
-        done: look.accent,
-        ready: look.loaded,
-        rest: look.unplayed,
-      ),
+      paint: (at, loaded, shared) =>
+          _Wave(_wave, look, at: at, loaded: loaded, shared: shared),
       builder: (track, at, all) => Column(
         children: [
           track,
@@ -93,16 +88,16 @@ class _WaveBarState extends State<WaveBar> {
 
 class _Wave extends CustomPainter {
   const _Wave(
-    this.wave, {
+    this.wave,
+    this.look, {
     required this.at,
     required this.loaded,
-    required this.done,
-    required this.ready,
-    required this.rest,
+    required this.shared,
   });
   final List<double> wave;
+  final Look look;
   final double at, loaded;
-  final Color done, ready, rest;
+  final List<Span> shared;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -111,7 +106,11 @@ class _Wave extends CustomPainter {
     brush.strokeWidth = min(3.4, step * .55);
     for (final (i, height) in wave.indexed) {
       final part = (i + .5) / wave.length;
-      brush.color = part <= at ? done : (part <= loaded ? ready : rest);
+      final magic = mixed(look, shared, part, near: .5 / wave.length);
+      brush.color = part <= at
+          ? magic ?? look.accent
+          : magic?.withValues(alpha: .8) ??
+                (part <= loaded ? look.loaded : look.unplayed);
       final x = (i + .5) * step, half = height * 15;
       canvas.drawLine(
         Offset(x, size.height / 2 - half),
@@ -126,8 +125,8 @@ class _Wave extends CustomPainter {
       old.at != at ||
       old.loaded != loaded ||
       old.wave != wave ||
-      old.done != done ||
-      old.ready != ready;
+      old.look != look ||
+      !listEquals(old.shared, shared);
 }
 
 class ProgressLine extends StatelessWidget {
@@ -135,6 +134,14 @@ class ProgressLine extends StatelessWidget {
   final Playback audio;
   final Duration length;
   final double height;
+
+  double _part(Duration at) {
+    final mix = audio.mix.value;
+    final all = mix?.length ?? length, from = mix?.from ?? Duration.zero;
+    if (all <= Duration.zero) return 0;
+    return ((at - from).inMilliseconds / all.inMilliseconds).clamp(0.0, 1.0);
+  }
+
   @override
   Widget build(BuildContext context) => ExcludeSemantics(
     child: RepaintBoundary(
@@ -142,12 +149,7 @@ class ProgressLine extends StatelessWidget {
         stream: audio.positions,
         initialData: audio.position,
         builder: (context, snapshot) => LinearProgressIndicator(
-          value: length == Duration.zero
-              ? 0
-              : (snapshot.data!.inMilliseconds / length.inMilliseconds).clamp(
-                  0.0,
-                  1.0,
-                ),
+          value: _part(snapshot.data!),
           minHeight: height,
           borderRadius: BorderRadius.circular(height),
           color: context.look.accent,

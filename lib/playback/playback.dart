@@ -8,6 +8,7 @@ import 'package:gramix/data/library/song_list.dart';
 import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/data/telegram/telegram_bytes.dart';
+import 'package:gramix/playback/mix.dart';
 import 'package:gramix/playback/play_queue.dart';
 import 'package:gramix/playback/range_server.dart';
 import 'package:gramix/playback/remote_bytes.dart';
@@ -206,6 +207,10 @@ class Playback extends BaseAudioHandler {
     _scrub = to;
     _positions.add(position);
   }
+
+  /// How the current song is mixed with the ones around it. Null if it is
+  /// heard as a whole.
+  final mix = ValueNotifier<Mix?>(null);
 
   ValueListenable<double> get speed => _speed;
   final _speed = ValueNotifier(1.0);
@@ -823,6 +828,7 @@ class Playback extends BaseAudioHandler {
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
     _loading.value = _cancelled.value = false;
     _error.value = null;
+    mix.value = null;
     mediaItem.add(null);
     if (_busy) _abandonPlayer();
     final old = _parts;
@@ -1346,6 +1352,7 @@ class Playback extends BaseAudioHandler {
     final speed = speedOf?.call(song) ?? usualSpeed;
     if (speed != _speed.value) _changeSpeed(speed).ignore();
     _scrub = _sharp = null;
+    mix.value = null;
     _positions.add(_position);
     if (cover == null && find != null) unawaited(_addCover(entry.id, find));
   }

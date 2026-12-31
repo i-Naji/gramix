@@ -20,6 +20,11 @@ final oneRowProvider = Provider<bool>(
   (ref) => ref.watch(settingsProvider.select((s) => s['oneRow'] == true)),
 );
 
+/// The end of a song blends into the next one. Off by default.
+final mixesProvider = Provider<bool>(
+  (ref) => ref.watch(settingsProvider.select((s) => s['mix'] == true)),
+);
+
 final glassProvider = Provider<bool>(
   (ref) => ref.watch(settingsProvider.select((s) => s['glass'] != false)),
 );
