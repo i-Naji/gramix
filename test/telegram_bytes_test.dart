@@ -134,6 +134,19 @@ void main() {
     expect(td.sent('downloadFile').length, 2);
   });
 
+  test('a download that goes on later gets its time', () async {
+    await start(4 * mib, lostMs: 300);
+    await bytes.prefetch();
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(td.active, isFalse);
+    td.stuck.add(64);
+    final read = bytes.read(mib, mib + 1000, () => true);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(td.sent('cancelDownloadFile'), isEmpty);
+    expect(await read, td.data.sublist(mib, mib + 1000));
+    expect(td.sent('cancelDownloadFile').length, 1);
+  });
+
   test('a part that hangs is left to a newer reader of the song', () async {
     td = await FakeTdlib.create(4 * mib);
     addTearDown(td.dispose);

@@ -200,6 +200,10 @@ class TelegramBytes implements RemoteBytes {
   Future<void> _ask(int offset, int limit) async {
     _owners[song.fileId] = this;
     _mine = true;
+    if (!_active || offset != _window) {
+      _before = _size;
+      _stuck.reset();
+    }
     _window = offset;
     _limit = limit;
     _sinceAsk.reset();
