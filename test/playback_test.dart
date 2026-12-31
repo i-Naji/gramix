@@ -1111,6 +1111,38 @@ void main() {
       expect(audio.playbackState.value.controls[1], MediaControl.play);
     });
 
+    test('there is no next after the last song, only repeat', () async {
+      await start('AB', at: 1);
+      List<Object?> labels() => [
+        for (final c in audio.playbackState.value.controls) c.label,
+      ];
+      expect(labels(), [
+        MediaControl.skipToPrevious.label,
+        MediaControl.pause.label,
+        'Repeat all',
+        'Turn shuffle on',
+      ]);
+      expect(audio.playbackState.value.androidCompactActionIndices, [0, 1]);
+      await audio.customAction('repeat');
+      expect(audio.playbackState.value.controls[2], MediaControl.skipToNext);
+    });
+
+    test('back plays the last song again once the list is over', () async {
+      await start('AB', at: 1);
+      player.position = const Duration(seconds: 200);
+      player.emit(ProcessingState.completed);
+      await settle();
+      expect(audio.playbackState.value.playing, isFalse);
+      await audio.skipToPrevious();
+      await settle();
+      expect((title(), player.playing), ('B', true));
+      expect(player.position, Duration.zero);
+      // Once it plays, it works as always.
+      await audio.skipToPrevious();
+      await settle();
+      expect(title(), 'A');
+    });
+
     test('the song shows at once, its cover when it is there', () async {
       await start('AB');
       expect(audio.mediaItem.value?.artUri, isNull);

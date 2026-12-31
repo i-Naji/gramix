@@ -621,6 +621,11 @@ class Playback extends BaseAudioHandler {
   @override
   Future<void> skipToPrevious() async {
     final queue = _queue.value.skipPrevious();
+    if (_resumeAt == null &&
+        _player?.processingState == ProcessingState.completed) {
+      // The list is over, so the last song starts again.
+      return play();
+    }
     if (queue == null || _position > const Duration(seconds: 3)) {
       return seek(Duration.zero);
     }
@@ -1330,7 +1335,7 @@ class Playback extends BaseAudioHandler {
 
   void _publish() {
     if (mediaItem.value == null) return;
-    final queue = _queue.value;
+    final queue = _queue.value, more = queue.skipNext() != null;
     final state = _player?.processingState ?? ProcessingState.idle;
     final parked = _resumeAt != null && !_loading.value;
     final ended = !parked && state == ProcessingState.completed;
@@ -1342,13 +1347,16 @@ class Playback extends BaseAudioHandler {
         controls: [
           MediaControl.skipToPrevious,
           playing ? MediaControl.pause : MediaControl.play,
-          MediaControl.skipToNext,
+          if (more) MediaControl.skipToNext,
+          // Android moves the first of these to where Next was. Repeat belongs
+          // there, as it brings Next back.
           if (defaultTargetPlatform == TargetPlatform.android) ...[
+            if (!more) _repeatButtons[queue.repeat]!,
             queue.shuffled ? _shuffleOffButton : _shuffleButton,
-            _repeatButtons[queue.repeat]!,
+            if (more) _repeatButtons[queue.repeat]!,
           ],
         ],
-        androidCompactActionIndices: const [0, 1, 2],
+        androidCompactActionIndices: [0, 1, if (more) 2],
         systemActions: const {MediaAction.seek},
         processingState: switch (state) {
           _ when between => AudioProcessingState.loading,
