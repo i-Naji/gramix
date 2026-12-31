@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/playback/playback.dart';
+import 'package:gramix/ui/core/fit.dart';
 import 'package:gramix/ui/core/look.dart';
 import 'package:gramix/ui/core/notice.dart';
 import 'package:gramix/ui/features/player/full_player.dart';
@@ -20,12 +21,15 @@ class PlayerFrame extends ConsumerStatefulWidget {
     super.key,
     required this.child,
     this.bar,
+    this.side,
     this.onChat,
     this.onArtist,
   });
   final Widget child;
 
   final Widget? bar;
+
+  final Widget? side;
 
   final ValueChanged<Chat>? onChat;
 
@@ -52,7 +56,7 @@ class PlayerFrameState extends ConsumerState<PlayerFrame>
   /// The small player shrinks while a list is read.
   bool _folded = false;
 
-  bool get _small => _folded || ref.watch(oneRowProvider);
+  bool get _small => _folded || context.low || ref.watch(oneRowProvider);
 
   /// For a new page, which may be too short to scroll.
   void unfold() {
@@ -203,6 +207,7 @@ class PlayerFrameState extends ConsumerState<PlayerFrame>
                   child: _Uncovered(
                     child: Row(
                       children: [
+                        ?widget.side,
                         Expanded(
                           key: const ValueKey('page'),
                           child: Center(

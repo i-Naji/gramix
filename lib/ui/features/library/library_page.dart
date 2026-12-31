@@ -238,7 +238,11 @@ class _Tiles extends StatelessWidget {
   final List<Widget> tiles;
   @override
   Widget build(BuildContext context) {
-    final each = hasLargeText(context) ? 1 : 2;
+    final each = hasLargeText(context)
+        ? 1
+        : context.wide
+        ? 4
+        : 2;
     return Column(
       spacing: 12,
       children: [

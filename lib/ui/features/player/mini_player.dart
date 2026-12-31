@@ -212,6 +212,7 @@ class MiniFace extends StatelessWidget {
               .09,
               leaves: true,
               child: AnimatedSize(
+                key: ValueKey(context.low),
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 180),

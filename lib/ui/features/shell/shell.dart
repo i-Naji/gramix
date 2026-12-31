@@ -157,7 +157,14 @@ class ShellState extends ConsumerState<Shell> {
           key: _player,
           onChat: openChat,
           onArtist: openArtist,
-          bar: _TabBar(_tabs, selected: _tab, onSelect: _select),
+          bar: context.wide
+              ? SizedBox(
+                  height: max(10, MediaQuery.viewPaddingOf(context).bottom),
+                )
+              : _TabBar(_tabs, selected: _tab, onSelect: _select),
+          side: context.wide
+              ? _TabRail(_tabs, selected: _tab, onSelect: _select)
+              : null,
           child: IndexedStack(
             index: _tab,
             children: [
@@ -243,6 +250,50 @@ class _TabBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The tabs at the side, on a tablet.
+class _TabRail extends StatelessWidget {
+  const _TabRail(this.tabs, {required this.selected, required this.onSelect});
+  final List<_Tab> tabs;
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    right: false,
+    child: MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.4,
+      child: SizedBox(
+        width: 92,
+        height: double.infinity,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.only(
+            top: 14,
+            bottom: 14 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: Column(
+            spacing: 10,
+            children: [
+              for (final (i, tab) in tabs.indexed)
+                Semantics(
+                  button: true,
+                  selected: i == selected,
+                  child: Press(
+                    radius: 20,
+                    onTap: () => onSelect(i),
+                    child: SizedBox(
+                      width: 76,
+                      child: _TabFace(tab, on: i == selected),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _TabFace extends StatelessWidget {
