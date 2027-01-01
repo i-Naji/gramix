@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:gramix/data/library/library_db.dart' hide Downloads, SongRow;
 import 'package:gramix/data/library/library_sync.dart';
 import 'package:gramix/data/session.dart';
 import 'package:gramix/data/settings.dart';
+import 'package:gramix/data/telegram/event_log.dart';
 import 'package:gramix/data/telegram/playable.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/playback/playback.dart';
@@ -136,6 +138,8 @@ class _SlowLibrary extends Library {
 }
 
 void main() {
+  // Widget tests can't wait for files.
+  final noFile = EventLog(() async => throw const FileSystemException());
   late Playback audio;
   late Library library;
   late FakeClient client;
@@ -180,6 +184,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          eventLogProvider.overrideWithValue(noFile),
           playbackProvider.overrideWithValue(audio),
           sessionProvider.overrideWith(
             () => session = ReadySession(
@@ -2304,6 +2309,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          eventLogProvider.overrideWithValue(noFile),
           playbackProvider.overrideWithValue(audio),
           sessionProvider.overrideWith(
             () => ReadySession(

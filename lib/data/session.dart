@@ -302,6 +302,7 @@ class SessionController extends Notifier<SessionState> {
     if (!mark.existsSync()) return;
     try {
       // Telegram may not know yet, and only the session can tell it.
+      await ref.read(eventLogProvider).clear();
       if (_wasAsked(mark)) return await _deleteAccount();
       await _deleteSession();
       await _store.delete(key: 'key');
@@ -1144,6 +1145,10 @@ class SessionController extends Notifier<SessionState> {
     await library?.close();
     await audio?.stop();
     await _deleteAccount();
+    // Without an account it tells why the sign in didn't work.
+    if (library != null && ref.mounted) {
+      await ref.read(eventLogProvider).clear();
+    }
   }
 
   Future<void> _deleteAccount() async {
@@ -1161,7 +1166,6 @@ class SessionController extends Notifier<SessionState> {
       await settings.forget('order ');
       await settings.forget('speed ');
       await settings.forget('searches');
-      await ref.read(eventLogProvider).clear();
     }
   }
 
@@ -1186,7 +1190,7 @@ class SessionController extends Notifier<SessionState> {
       library: library,
     );
     final leaves = logout || forget;
-    var told = true;
+    var told = true, gone = false;
     final ended = Completer<void>();
     if (leaves) {
       audio.forgetClosed();
@@ -1228,6 +1232,7 @@ class SessionController extends Notifier<SessionState> {
         if (told) await _store.delete(key: 'key');
       }
       await _forgetAccount();
+      gone = true;
       if (told && mark.existsSync()) await mark.delete();
     } finally {
       try {
@@ -1235,6 +1240,10 @@ class SessionController extends Notifier<SessionState> {
       } on TimeoutException {
         // It closes by itself.
       } finally {
+        // It may have noted something until now.
+        if (gone && library != null && ref.mounted) {
+          await ref.read(eventLogProvider).clear();
+        }
         if (_ending == ended.future) {
           _ending = null;
           if (ref.mounted) state = state.copyWith(leaving: false);

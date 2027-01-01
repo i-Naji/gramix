@@ -301,12 +301,14 @@ class Telegram implements TelegramClient {
       lost = 'no answer';
       rethrow;
     } finally {
-      _log?.request(
-        request['@type'] as String,
-        watch.elapsed,
-        code: code,
-        lost: lost,
-      );
+      if (!_closing) {
+        _log?.request(
+          request['@type'] as String,
+          watch.elapsed,
+          code: code,
+          lost: lost,
+        );
+      }
     }
   }
 

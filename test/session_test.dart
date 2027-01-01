@@ -652,6 +652,19 @@ void main() {
     expect(now().stage, SessionStage.signingIn);
   });
 
+  test('the log still tells why a sign in did not work before', () async {
+    final session = await start();
+    final log = box.read(eventLogProvider);
+    client.failure = const Unreachable();
+    expect(await session.connect(), isFalse);
+    log.add('pingProxy, error 400');
+    client.failure = null;
+    expect(await session.connect(), isTrue);
+    expect(now().stage, SessionStage.signingIn);
+    expect(log.lines.single, contains('pingProxy'));
+    await session.disconnect();
+  });
+
   test('a login that is replaced is gone before the next one', () async {
     folder = await Directory.systemTemp.createTemp('gramix-session-');
     final mine = folder;
@@ -905,6 +918,19 @@ void main() {
       expect(base.existsSync(), isFalse);
     });
 
+    test('sign out clears the log, also of what comes late', () async {
+      final session = await ready();
+      final log = box.read(eventLogProvider)..add('opens');
+      final closing = client.closing = Completer();
+      final left = session.signOut();
+      await until(() => client.log.contains('close'));
+      log.add('connection: Connecting');
+      closing.complete();
+      await left;
+      expect(log.lines, isEmpty);
+      expect(File('${folder.path}/log.txt').existsSync(), isFalse);
+    });
+
     test('a new sign in waits until the last account is gone', () async {
       final session = await ready();
       client.closing = Completer();
@@ -1146,6 +1172,7 @@ void main() {
 
     test('a failed sign out keeps it', () async {
       final session = await ready();
+      final log = box.read(eventLogProvider)..add('logOut, error 500');
       client.loggingOut = Completer();
       final done = session.signOut();
       await until(() => client.log.contains('logout'));
@@ -1154,6 +1181,7 @@ void main() {
       expect(base.existsSync(), isTrue);
       expect(now().stage, SessionStage.offline);
       expect(now().issue, 'No.');
+      expect(log.lines.last, contains('logOut'));
     });
   });
 

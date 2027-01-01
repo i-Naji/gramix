@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,7 @@ class EventLog extends ChangeNotifier {
   String? _last;
   int _times = 0;
   Timer? _soon;
+  bool _loaded = false;
   Future<void>? _loading;
   Future<void> _saving = Future.value();
 
@@ -29,17 +31,24 @@ class EventLog extends ChangeNotifier {
   List<String> get lines => List.unmodifiable(_lines);
 
   /// Gets what was saved when the app ran before.
-  Future<void> load() => _loading ??= () async {
+  Future<void> load() =>
+      _loading ??= _read().whenComplete(() => _loading = null);
+
+  Future<void> _read() async {
+    if (_loaded) return;
     try {
       final file = await _file();
-      if (!file.existsSync()) return;
-      _lines.insertAll(0, await file.readAsLines());
-      _cut();
-      notifyListeners();
+      if (file.existsSync()) {
+        final old = utf8.decode(await file.readAsBytes(), allowMalformed: true);
+        _lines.insertAll(0, const LineSplitter().convert(old));
+        _cut();
+        notifyListeners();
+      }
+      _loaded = true;
     } catch (_) {
-      // It begins empty.
+      // The next save tries it again.
     }
-  }();
+  }
 
   void add(String what) {
     final now = DateTime.now().toIso8601String().substring(0, 19);
@@ -78,9 +87,13 @@ class EventLog extends ChangeNotifier {
   Future<void> save() => _saving = _saving.then((_) async {
     try {
       await load();
+      // It would replace lines that are only in the file.
+      if (!_loaded) return;
       final file = await _file();
       await file.parent.create(recursive: true);
-      await file.writeAsString(_lines.map((l) => '$l\n').join());
+      final next = File('${file.path}.new');
+      await next.writeAsString(_lines.map((l) => '$l\n').join(), flush: true);
+      await next.rename(file.path);
     } catch (_) {
       // Without space it is only known until the app is closed.
     }
@@ -90,14 +103,19 @@ class EventLog extends ChangeNotifier {
     _soon?.cancel();
     _soon = null;
     await load();
+    // What is still in the file must not come back, also if it can't be
+    // deleted now.
+    _loaded = true;
     await _saving;
     _lines.clear();
     _last = null;
-    try {
-      final file = await _file();
-      if (file.existsSync()) await file.delete();
-    } catch (_) {
-      // The next save writes it anew.
+    for (final end in ['', '.new']) {
+      try {
+        final file = File('${(await _file()).path}$end');
+        if (file.existsSync()) await file.delete();
+      } catch (_) {
+        // The next save writes it anew.
+      }
     }
     notifyListeners();
   }

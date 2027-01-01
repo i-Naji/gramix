@@ -214,6 +214,19 @@ void main() {
       expect(log.last, 'networkTypeNone');
     });
 
+    testWidgets('a ping gives up before its connection is closed', (
+      tester,
+    ) async {
+      Object? problem;
+      checked((_) => Completer<Json>().future, {
+        '@type': 'pingProxy',
+      }).then<void>((_) {}, onError: (Object e) => problem = e).ignore();
+      await tester.pump(const Duration(milliseconds: 15800));
+      expect(problem, isNull);
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(problem, isA<TimeoutException>());
+    });
+
     test('an unreachable Telegram suggests a proxy', () async {
       for (final error in [
         TimeoutException('slow'),

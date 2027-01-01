@@ -52,7 +52,11 @@ class SongGone extends Problem {
 final _wait = RegExp(r'(?:^FLOOD_WAIT_|retry after )(\d+)$');
 
 Future<Json> checked(Invoke invoke, Json args) async {
-  final response = await invoke(args).timeout(const Duration(seconds: 35));
+  // Just less than [pingRoute] waits, or all is closed before it is noted.
+  final limit = args['@type'] == 'pingProxy'
+      ? const Duration(milliseconds: 15900)
+      : const Duration(seconds: 35);
+  final response = await invoke(args).timeout(limit);
   if (response['@type'] == 'error') {
     // TDLib errors can include the input, so only known codes are shown.
     if (args['@type'] == 'pingProxy' || args['@type'] == 'addProxy') {

@@ -50,6 +50,59 @@ void main() {
     expect(said(next).sublist(EventLog.most - 2), ['event 449', 'opens']);
   });
 
+  test('what was saved stays when it can not be read at first', () async {
+    final old = open()..add('opens');
+    await old.save();
+    old.dispose();
+    var broken = true;
+    final log = EventLog(
+      () async => broken ? throw const FileSystemException() : file(),
+      calm: const Duration(hours: 1),
+    )..add('no answer');
+    addTearDown(log.dispose);
+    await log.save();
+    expect(await file().readAsLines(), hasLength(1));
+    broken = false;
+    await log.save();
+    expect(said(log), ['opens', 'no answer']);
+    expect(await file().readAsLines(), log.lines);
+  });
+
+  test('what was cleared never comes back', () async {
+    final old = open()..add('of the last account');
+    await old.save();
+    old.dispose();
+    var broken = true;
+    final log = EventLog(
+      () async => broken ? throw const FileSystemException() : file(),
+      calm: const Duration(hours: 1),
+    );
+    addTearDown(log.dispose);
+    await log.clear();
+    broken = false;
+    log.add('opens');
+    await log.save();
+    expect(said(log), ['opens']);
+    expect(await file().readAsLines(), log.lines);
+    File('${file().path}.new').writeAsStringSync('half');
+    await log.clear();
+    expect(file().parent.listSync(), isEmpty);
+  });
+
+  test('a line that was cut off does not cost the others', () async {
+    await file().create(recursive: true);
+    final line = '2027-01-01 15:07:42  getChat, error 400  ×2\n'.codeUnits;
+    await file().writeAsBytes([
+      ...line,
+      ...'2027-01-01 15:07:43  x'.codeUnits,
+      0xC3,
+    ]);
+    final log = open();
+    addTearDown(log.dispose);
+    await log.load();
+    expect(log.lines, hasLength(2));
+  });
+
   test('can be cleared', () async {
     final log = open()..add('opens');
     addTearDown(log.dispose);

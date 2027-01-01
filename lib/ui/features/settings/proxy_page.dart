@@ -100,6 +100,7 @@ class _LogPageState extends ConsumerState<LogPage> {
   }
 
   Future<void> _copy() async {
+    await _log.load();
     await Clipboard.setData(ClipboardData(text: _log.lines.join('\n')));
     if (mounted) say(context, 'Log copied');
   }
