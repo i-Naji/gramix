@@ -147,4 +147,49 @@ void main() {
     expect(off(start, 4 * 60 / 122), closeTo(0, .01));
     expect(plan.rb / plan.ra, isNot(1));
   });
+
+  group('without a common beat', () {
+    const none = (note: 0, major: true, fit: 0.0, lead: 0.0);
+    Heard known(List<double> l, double edge, [Grid? grid]) => (
+      side: Side(
+        from: 0,
+        edge: edge,
+        heard: l,
+        low: [for (final v in l) v - 4],
+        mid: [for (final v in l) v - 3],
+        key: none,
+        grid: grid,
+      ),
+      loudness: -10,
+    );
+    const beat = Grid(period: .5, zero: 0, off: 0, on: 1, bars: 1, four: true);
+    List<double> level(double v, int n) => List.filled(n, v);
+    final old = known(level(-10, 60), 60, beat);
+
+    test('a song that starts loud lets the old one leave on its beat', () {
+      final plan = planOf(old, known(level(-10, 50), 0));
+      expect(plan.kind, ChangeKind.exit);
+      expect(plan.end % 2, closeTo(0, .01));
+      expect(plan.start, 0);
+    });
+
+    test('a quiet start plays under the old song', () {
+      final next = known([...level(-26, 3), ...level(-10, 47)], 0);
+      final plan = planOf(old, next);
+      expect(plan.kind, ChangeKind.fade);
+      // It is loud by the time the old one is gone, and nothing is missing.
+      expect(plan.start, 0);
+      expect(plan.length, greaterThan(3));
+    });
+
+    test('an old song that fades out by itself is left sooner', () {
+      final fading = known([
+        ...level(-10, 50),
+        for (var i = 0; i < 10; i++) -12.0 - 2 * i,
+      ], 60);
+      final plan = planOf(fading, known(level(-10, 50), 0));
+      expect(plan.kind, ChangeKind.fade);
+      expect(plan.end, lessThan(60));
+    });
+  });
 }

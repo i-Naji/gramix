@@ -94,23 +94,105 @@ Change planOf(Heard a, Heard b) {
         );
       }
     }
-    if (full(a, end - 2) || full(a, end - 1)) {
-      return Change(
-        ChangeKind.exit,
-        bar: bar,
-        length: 2 * bar,
-        end: end,
-        start: max(0.0, skip ? enter - bar : from - 0.05),
-      );
+  }
+  // The simple ones: whichever leaves the smallest gap and the least mud.
+  var best = double.infinity;
+  late Change plan;
+  void look(Change c, double cost) {
+    final all = cost + _faults(a, b, c);
+    if (all < best) (best, plan) = (all, c);
+  }
+
+  final starts = {
+    max(0.0, from - 0.05),
+    if (up != null && up > from + 1 && up - begin <= 14) up,
+  };
+  if (ga != null) {
+    final bar = 4 * ga.period;
+    final last = ga.zero + ((over + 0.3 - ga.zero) / bar).floor() * bar;
+    for (var back = 0; back < 3; back++) {
+      final end = last - back * bar;
+      if (!full(a, end - 2) && !full(a, end - 1)) continue;
+      for (final at in starts) {
+        look(
+          Change(
+            ChangeKind.exit,
+            bar: bar,
+            length: 2 * bar,
+            end: end,
+            start: max(0.0, at == up ? at - bar : at),
+          ),
+          -0.1,
+        );
+      }
     }
   }
-  final length = fit < 0 ? 4.0 : 6.0;
-  return Change(
-    ChangeKind.fade,
-    length: length,
-    end: over + 1,
-    start: max(0.0, enter - (skip ? length * 0.6 : 0.05)),
+  for (final length in const [4.0, 6.0, 8.0, 10.0]) {
+    if (fit < 0 && length > 6) continue;
+    for (final early in const [-1.0, 0.0, 1.5, 3.0]) {
+      for (final at in starts) {
+        look(
+          Change(
+            ChangeKind.fade,
+            length: length,
+            end: over - early,
+            start: max(0.0, at == up ? at - length * 0.6 : at),
+          ),
+          0.05 * (length - 6).abs(),
+        );
+      }
+    }
+  }
+  return plan;
+}
+
+/// What is wrong with a simple change, as far as the levels of each second
+/// tell: a gap, a bump, both songs loud at once, and music that is left out.
+double _faults(Heard a, Heard b, Change c) {
+  final length = c.length;
+  final end = c.end, start = c.start, bar = c.bar;
+  final exit = c.kind == ChangeKind.exit;
+  final sa = a.side, sb = b.side;
+  final join = exit ? length - bar : 0.0;
+  double power(List<double> l, Heard h, double t) {
+    if (t < h.side.from || t >= h.side.from + l.length) return 0;
+    // Between the middles of two seconds.
+    final low = _at(l, h.side, t - 0.5), high = _at(l, h.side, t + 0.5);
+    final q = (t - 0.5) - (t - 0.5).floor();
+    return pow(10, (low + (high - low) * q - h.loudness) / 10).toDouble();
+  }
+
+  double db(double v) => 10 * log(v + 1e-7) / ln10;
+  double part(double t) => pow(sin(t.clamp(0, 1) * pi / 2), 2).toDouble();
+  final before = db(
+    _mean([for (var t = -6; t < 0; t++) power(sa.heard, a, end - length + t)]),
   );
+  final after = db(
+    _mean([
+      for (var t = 0; t < 8; t++)
+        power(sb.heard, b, start + length - join + t + 0.5),
+    ]),
+  );
+  var least = double.infinity, most = -double.infinity, mud = 0.0;
+  for (var t = 0.25; t < length + 1; t += 0.5) {
+    final into = exit ? part((t - join) / bar) : part(t / length);
+    final ta = end - length + t, tb = start + t - join;
+    final out = t < length ? 1 - into : 0.0, come = t < join ? 0.0 : into;
+    final both = db(
+      power(sa.heard, a, ta) * out + power(sb.heard, b, tb) * come,
+    );
+    least = min(least, both);
+    most = max(most, both);
+    final ma = db(power(sa.mid, a, ta) * out),
+        mb = db(power(sb.mid, b, tb) * come);
+    if (t < length) mud += max(0, min(ma, mb) + 14) / 14 * 0.5;
+  }
+  return 0.15 * max(0, min(before, after) - least - 3) +
+      0.3 * max(0, most - max(before, after) - 1.5) +
+      0.25 * mud +
+      0.03 * max(0, sa.edge - end) +
+      0.03 * max(0, start - sb.edge) +
+      0.1 * max(0, -6 - after);
 }
 
 Change? _blend(Heard a, Heard b, Grid ga, Grid gb, int fit, double? drop) {
