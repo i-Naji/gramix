@@ -323,6 +323,21 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
+  /// Also true when that can't be told, so that no songs are ever deleted by
+  /// mistake.
+  Future<bool> _mayHaveLibrary() async {
+    try {
+      final files = Directory((await _folders).data).listSync();
+      return files.any((file) => file.path.endsWith('/library.sqlite'));
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // Without the songs there are no settings to sign out from.
+  static const _allShut =
+      'Your songs and your login could not be opened. Free some space on this phone, then open Gramix again.';
+
   static const _shut =
       'Your songs could not be opened. This phone may have no space left.';
 
@@ -714,10 +729,12 @@ class SessionController extends Notifier<SessionState> {
         );
       } catch (error) {
         // Without songs there is no account yet, only the start of a sign in.
-        final empty = error is WrongKey && !await _hasLibrary();
+        final locked = error is WrongKey;
+        final empty = locked && !await _mayHaveLibrary() && _library == null;
+        if (locked && !empty && _library == null) throw const Problem(_allShut);
         if (again || !empty && !_isEnding(client)) rethrow;
         // There is nobody to tell, so the old session just goes.
-        if (!stale()) await _finishSession(client, tell: false);
+        if (!stale()) await _replace(client, tell: false);
         client = null;
         if (!empty) rethrow;
         if (stale()) return;
@@ -729,14 +746,7 @@ class SessionController extends Notifier<SessionState> {
       if (!again &&
           (_isEnding(client) ||
               left && client.state == 'authorizationStateReady')) {
-        final done = Completer<void>();
-        final mine = _finishing = done.future;
-        try {
-          await _finishSession(client);
-        } finally {
-          if (_finishing == mine) _finishing = null;
-          done.complete();
-        }
+        await _replace(client);
         if (stale()) return;
         return await _open(again: true);
       }
@@ -787,6 +797,18 @@ class SessionController extends Notifier<SessionState> {
     'authorizationStateClosing',
     'authorizationStateClosed',
   }.contains(client.state);
+
+  /// Nothing else connects until the old session and its key are gone.
+  Future<void> _replace(TelegramClient client, {bool tell = true}) async {
+    final done = Completer<void>();
+    final mine = _finishing = done.future;
+    try {
+      await _finishSession(client, tell: tell);
+    } finally {
+      if (_finishing == mine) _finishing = null;
+      done.complete();
+    }
+  }
 
   /// Gives Telegram a few seconds to hear about an earlier sign out.
   Future<void> _finishSession(TelegramClient client, {bool tell = true}) async {

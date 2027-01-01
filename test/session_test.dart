@@ -32,7 +32,8 @@ class _Order extends TestFlutterSecureStoragePlatform {
     : super((old as TestFlutterSecureStoragePlatform).data);
   final log = <String>[];
 
-  /// Holds back or breaks the next write of a key.
+  /// Holds back or breaks the next write of a key. With a minus in front, the
+  /// next time it is deleted.
   final slow = <String, Future<void>>{};
 
   final asked = <Map<String, String>>[];
@@ -62,9 +63,10 @@ class _Order extends TestFlutterSecureStoragePlatform {
   Future<void> delete({
     required String key,
     required Map<String, String> options,
-  }) {
+  }) async {
     asked.add(options);
     log.add('-$key');
+    await slow.remove('-$key');
     return super.delete(key: key, options: options);
   }
 }
@@ -650,6 +652,56 @@ void main() {
     expect(now().stage, SessionStage.signingIn);
   });
 
+  test('a login that is replaced is gone before the next one', () async {
+    folder = await Directory.systemTemp.createTemp('gramix-session-');
+    final mine = folder;
+    addTearDown(() => mine.delete(recursive: true));
+    final files = Directory('${folder.path}/session')..createSync();
+    final closing = Completer<void>();
+    // It checks the direct way by itself, which no other action waits for.
+    final session = await start(
+      proxy: null,
+      data: folder,
+      telegram: _Locked()
+        ..old = files
+        ..closing = closing,
+    );
+    await until(() => client.log.contains('close'));
+    final old = client.key;
+    final kept = _Order(FlutterSecureStoragePlatform.instance);
+    FlutterSecureStoragePlatform.instance = kept;
+    final deleting = Completer<void>();
+    kept.slow['-key'] = deleting.future;
+    final next = session.useProxy(
+      ProxySettings.parse('socks5://127.0.0.1:1080'),
+    );
+    await pumpEventQueue();
+    client.closing = null;
+    closing.complete();
+    await until(() => kept.log.contains('-key'));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(opened, 1);
+    deleting.complete();
+    expect(await next, isTrue);
+    expect((opened, files.existsSync()), (2, false));
+    expect(client.key, isNot(old));
+    expect(await store.read(key: 'key'), client.key);
+    await session.disconnect();
+  });
+
+  test('nothing is replaced while the songs can not be looked for', () async {
+    final session = await start(telegram: _Locked());
+    final files = Directory('${folder.path}/session')..createSync();
+    (client as _Locked).old = files;
+    await store.write(key: 'key', value: 'old');
+    await Process.run('chmod', ['311', folder.path]);
+    final connected = await session.connect();
+    await Process.run('chmod', ['755', folder.path]);
+    expect(connected, isFalse);
+    expect((opened, files.existsSync()), (1, true));
+    expect(await store.read(key: 'key'), 'old');
+  }, skip: Platform.isWindows);
+
   test('a new sign-in step clears the last error', () async {
     final session = await start();
     await session.connect();
@@ -991,7 +1043,7 @@ void main() {
     });
 
     group('that does not open', () {
-      Future<void> closed(int times) async {
+      Future<void> closed(int times, {bool locked = false}) async {
         folder = await Directory.systemTemp.createTemp('gramix-session-');
         final mine = folder;
         addTearDown(() async {
@@ -1004,9 +1056,11 @@ void main() {
         await old.save([song(1)]);
         await old.close();
         _Shut.times = times;
+        final files = Directory('${folder.path}/session');
+        if (locked) files.createSync();
         await start(
           data: folder,
-          telegram: FakeClient()
+          telegram: (_Locked()..old = files)
             ..authorization = {'@type': 'authorizationStateReady'}
             ..has([song(1)]),
         );
@@ -1018,6 +1072,14 @@ void main() {
         expect((libraries.first as _Shut).closed, isTrue);
         expect(await now().library!.library.page(), hasLength(1));
         await box.read(sessionProvider.notifier).disconnect();
+      });
+
+      test('is kept, also when the login does not open either', () async {
+        await closed(2, locked: true);
+        await until(() => now().issue?.contains('your login') ?? false);
+        expect(now().issue, isNot(contains('settings')));
+        expect((opened, base.existsSync()), (1, true));
+        expect(Directory('${folder.path}/session').existsSync(), isTrue);
       });
 
       test('leaves the account open, and is tried again there', () async {
