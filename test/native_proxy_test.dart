@@ -166,6 +166,51 @@ void main() {
     expect(transport.starts, 2);
   }, skip: !(Platform.isLinux || Platform.isMacOS));
 
+  test('native TDLib closes also when its receiver does not start', () async {
+    final transport = _Breaking();
+    await Tdlib.start(transport: transport, logVerbosityLevel: 0);
+    addTearDown(() async => Tdlib.instance?.close());
+    final tg = await Telegram.open();
+    await tg.call({'@type': 'getAuthorizationState'});
+    await transport.breakOff();
+    transport.refuses = true;
+    await pumpEventQueue();
+    final closed = tg.close();
+    await pumpEventQueue();
+    transport.refuses = false;
+    final next = await Telegram.open(patience: const Duration(seconds: 5));
+    await closed;
+    await next.close();
+  }, skip: !(Platform.isLinux || Platform.isMacOS));
+
+  test('native TDLib never gets what was given up while it waited', () async {
+    final transport = _Breaking();
+    await Tdlib.start(transport: transport, logVerbosityLevel: 0);
+    addTearDown(() async => Tdlib.instance?.close());
+    final tg = await Telegram.open();
+    await tg.call({'@type': 'getAuthorizationState'});
+    final gate = transport.gate = Completer<void>();
+    await transport.breakOff();
+    final given = expectLater(
+      tg.call({
+        '@type': 'setAuthenticationPhoneNumber',
+        'phone_number': '9996612345',
+      }),
+      throwsA(isA<TdClientClosedException>()),
+    );
+    await pumpEventQueue();
+    final closed = tg.close();
+    gate.complete();
+    await given;
+    await closed;
+    expect(transport.sent.join(), contains('"close"'));
+    expect(transport.sent.join(), isNot(contains('PhoneNumber')));
+    await expectLater(
+      tg.call({'@type': 'getAuthorizationState'}),
+      throwsA(isA<TdClientClosedException>()),
+    );
+  }, skip: !(Platform.isLinux || Platform.isMacOS));
+
   test('native TDLib is not opened twice at once', () async {
     final tg = await Telegram.open();
     addTearDown(() async => Tdlib.instance?.close());
@@ -227,7 +272,9 @@ void main() {
 class _Breaking extends TdTransport {
   var _real = TdFfiTransport();
   int starts = 0;
-  bool deaf = false;
+  bool deaf = false, refuses = false;
+  Completer<void>? gate;
+  final sent = <String>[];
   late void Function(List<TdEvent>) _onEvents;
   late void Function(Object) _onError;
 
@@ -243,6 +290,8 @@ class _Breaking extends TdTransport {
 
   @override
   Future<void> resume() async {
+    await gate?.future;
+    if (refuses) throw StateError('no');
     starts++;
     deaf = false;
     final real = _real = TdFfiTransport()..updateDemand(demand);
@@ -265,7 +314,11 @@ class _Breaking extends TdTransport {
   @override
   int createClientId() => _real.createClientId();
   @override
-  void send(int clientId, String request) => _real.send(clientId, request);
+  void send(int clientId, String request) {
+    sent.add(request);
+    _real.send(clientId, request);
+  }
+
   @override
   String? execute(String request) => _real.execute(request);
   @override

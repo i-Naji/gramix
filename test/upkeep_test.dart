@@ -9,15 +9,11 @@ void main() {
   late int resumed, dialled;
   late String connection;
   late Set<String> networks;
+  late Receiver receiver;
   Completer<void>? resuming;
 
   Upkeep upkeep({Duration patience = const Duration(hours: 1)}) => Upkeep(
-    receiving: () => receiving,
-    resume: () async {
-      resumed++;
-      await resuming?.future;
-      receiving = true;
-    },
+    receiver: receiver,
     connection: () => connection,
     redial: () async => dialled++,
     networks: () async => networks,
@@ -30,6 +26,15 @@ void main() {
     connection = 'connectionStateReady';
     networks = {'wlan0 10.0.0.2'};
     resuming = null;
+    receiver = Receiver(
+      on: () => receiving,
+      start: () async {
+        resumed++;
+        await resuming?.future;
+        receiving = true;
+      },
+      patience: const Duration(milliseconds: 50),
+    );
   });
 
   test('receives again, but only once at a time', () async {
@@ -38,7 +43,8 @@ void main() {
     expect(resumed, 0);
     receiving = false;
     final gate = resuming = Completer<void>();
-    final all = [keep.look(), keep.listen(), keep.listen()];
+    // Another client of the same engine.
+    final all = [keep.look(), upkeep().look(), receiver.listen()];
     await pumpEventQueue();
     expect(resumed, 1);
     gate.complete();
@@ -46,8 +52,22 @@ void main() {
     await keep.look();
     expect((resumed, dialled), (1, 0));
     receiving = false;
-    await keep.listen();
+    await receiver.listen();
     expect(resumed, 2);
+  });
+
+  test('a start that hangs holds up nobody, and stays the only one', () async {
+    final keep = upkeep();
+    receiving = false;
+    final gate = resuming = Completer<void>();
+    await expectLater(receiver.listen(), throwsA(isA<TimeoutException>()));
+    await keep.look();
+    await keep.look();
+    expect(resumed, 1);
+    gate.complete();
+    await pumpEventQueue();
+    await keep.look();
+    expect((receiving, resumed), (true, 1));
   });
 
   test('a failed try does not stop the next one', () async {

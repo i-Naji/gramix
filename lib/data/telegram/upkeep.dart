@@ -1,11 +1,33 @@
 import 'dart:async';
 import 'dart:io';
 
+/// Starts TDLib's receiver again when it stopped. All clients of an engine
+/// share one, as two receivers at once would break TDLib.
+class Receiver {
+  Receiver({
+    required this.on,
+    required this.start,
+    this.patience = const Duration(seconds: 10),
+  });
+  final bool Function() on;
+  final Future<void> Function() start;
+
+  /// How long to wait for a start. It goes on after that, so there is still
+  /// only one.
+  final Duration patience;
+
+  Future<void>? _starting;
+  Future<void> listen() => on()
+      ? Future.value()
+      : (_starting ??= start().whenComplete(
+          () => _starting = null,
+        )).timeout(patience);
+}
+
 /// Keeps TDLib listening and connected.
 class Upkeep {
   Upkeep({
-    required this.receiving,
-    required this.resume,
+    required this.receiver,
     required this.connection,
     required this.redial,
     this.note,
@@ -14,8 +36,7 @@ class Upkeep {
     this.patience = const Duration(seconds: 15),
   }) : _networks = networks ?? _addresses;
 
-  final bool Function() receiving;
-  final Future<void> Function() resume;
+  final Receiver receiver;
   final String Function() connection;
 
   /// Drops all connections and makes new ones.
@@ -41,15 +62,6 @@ class Upkeep {
     routed = false;
   }
 
-  Future<void>? _resuming;
-
-  /// Receives again if that stopped. Two receivers at once would break TDLib.
-  Future<void> listen() => receiving()
-      ? Future.value()
-      : _resuming ??= resume()
-            .then((_) => note?.call('the receiver runs again'))
-            .whenComplete(() => _resuming = null);
-
   bool _looking = false;
   Set<String>? _last;
 
@@ -68,7 +80,10 @@ class Upkeep {
     if (_looking) return;
     _looking = true;
     try {
-      await listen();
+      if (!receiver.on()) {
+        await receiver.listen();
+        note?.call('the receiver runs again');
+      }
       if (!routed) return;
       final now = await _networks().timeout(_limit);
       if (!routed) return;

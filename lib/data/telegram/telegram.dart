@@ -201,12 +201,17 @@ class Telegram implements TelegramClient {
   StreamSubscription<Json>? _updates;
   StreamSubscription<Object>? _stops;
   late final _upkeep = Upkeep(
-    receiving: () => client.tdlib.isReceiving,
-    resume: client.tdlib.resume,
+    receiver: _receiverOf(client.tdlib),
     connection: () => connection,
     redial: () => redial(client.raw.invoke),
     note: _log?.add,
   );
+
+  static final _receivers = Expando<Receiver>();
+  static Receiver _receiverOf(td.Tdlib engine) => _receivers[engine] ??=
+      Receiver(on: () => engine.isReceiving, start: engine.resume);
+
+  bool _closing = false;
   final _files = StreamController<Json>.broadcast();
   final _posts = StreamController<Json>.broadcast();
   @override
@@ -230,7 +235,7 @@ class Telegram implements TelegramClient {
     EventLog? log,
   }) async {
     final engine = await td.Tdlib.start(logVerbosityLevel: 0);
-    await engine.resume();
+    await _receiverOf(engine).listen();
     // Two clients can't share a folder, and the last one may be slow.
     final wait = Stopwatch()..start();
     while (engine.clients.isNotEmpty) {
@@ -275,7 +280,10 @@ class Telegram implements TelegramClient {
 
   @override
   Future<Json> call(Json request) async {
-    await _upkeep.listen();
+    if (_closing) throw td.TdClientClosedException(client.id);
+    await _upkeep.receiver.listen();
+    // What was given up meanwhile must not be sent anymore.
+    if (_closing) throw td.TdClientClosedException(client.id);
     final watch = Stopwatch()..start();
     int? code;
     String? lost;
@@ -341,13 +349,18 @@ class Telegram implements TelegramClient {
   @override
   Future<void> close() async {
     changed = null;
+    _closing = true;
     _upkeep.stop();
-    await _stops?.cancel();
-    await _updates?.cancel();
+    final quiet = [?_stops?.cancel(), ?_updates?.cancel()];
+    // Only the answer needs the receiver. Without this, a receiver that
+    // doesn't start would keep the client, and the next one from opening.
+    final closed = client.close().timeout(const Duration(seconds: 12))
+      ..ignore();
+    await Future.wait(quiet);
     await _files.close();
     await _posts.close();
-    await _upkeep.listen();
-    await client.close().timeout(const Duration(seconds: 12));
+    await _upkeep.receiver.listen().then((_) {}, onError: (Object _) {});
+    await closed;
   }
 
   @override
