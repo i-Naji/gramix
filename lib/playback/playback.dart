@@ -9,6 +9,7 @@ import 'package:gramix/data/library/words.dart';
 import 'package:gramix/data/telegram/telegram.dart';
 import 'package:gramix/data/telegram/telegram_bytes.dart';
 import 'package:gramix/playback/mix.dart';
+import 'package:gramix/playback/mixing/ear.dart';
 import 'package:gramix/playback/mixing/mix_player.dart';
 import 'package:gramix/playback/mixing/track.dart';
 import 'package:gramix/playback/play_queue.dart';
@@ -131,7 +132,7 @@ class Playback extends BaseAudioHandler {
     this.retry = const Duration(seconds: 2),
     this.giveUp = const Duration(minutes: 10),
   }) : _createPlayer = createPlayer ?? _newPlayer,
-       _createMixer = createMixer ?? MixPlayer.new,
+       _createMixer = createMixer ?? _mixPlayer,
        _openServer = openServer ?? RangeServer.open {
     _queue.addListener(_refill);
   }
@@ -184,6 +185,10 @@ class Playback extends BaseAudioHandler {
   };
 
   final AudioPlayer Function() _createPlayer, _createMixer;
+
+  /// It remembers what it heard when the player changes.
+  static final _ear = Ear();
+  static AudioPlayer _mixPlayer() => MixPlayer(ear: _ear);
   final Future<RangeServer> Function() _openServer;
   AudioPlayer? _player;
   List<StreamSubscription<Object?>> _reports = [];
@@ -569,7 +574,10 @@ class Playback extends BaseAudioHandler {
 
   int _owner = 0;
 
-  void forgetClosed() => _owner++;
+  void forgetClosed() {
+    _owner++;
+    _ear.forget();
+  }
 
   void bringBack(Closed old) {
     if (mediaItem.value != null || old.owner != _owner) return;
@@ -1452,7 +1460,17 @@ class Playback extends BaseAudioHandler {
     final next = _next;
     if (_loaded.value < 1 || next == null || next.prefetched) return;
     next.prefetched = true;
-    unawaited(next.remote?.prefetch().then((_) {}, onError: (Object _) {}));
+    final remote = next.remote,
+        seconds = _queue.value.upNext?.item.song.duration;
+    if (remote == null) return;
+    var bytes = 1 << 20;
+    if (_mixing && (seconds ?? 0) > 0) {
+      // The mixer listens to the first minute before the song begins.
+      bytes = max(bytes, remote.length * 60 ~/ seconds! + (1 << 19));
+    }
+    unawaited(
+      remote.prefetch(bytes: bytes).then((_) {}, onError: (Object _) {}),
+    );
   }
 
   // Lock screen

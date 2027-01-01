@@ -16,6 +16,10 @@ class Cue {
 
   /// Gives the song ready to play from a second on. Null if it was stopped.
   final Future<Track?> Function(double from, Stop stop) open;
+
+  /// The volume that makes it as loud as the other songs. A song that plays
+  /// already gets there slowly.
+  double gain = 1;
 }
 
 /// One playing song, and where it is at any time.
@@ -30,13 +34,16 @@ class Voice {
     double speed = 1,
     this.from = 0,
     this.into = 0,
-  }) {
+  }) : gain = cue.gain {
     _parts.add((at, place, speed, speed, 0));
   }
   final Cue cue;
   final Track track;
   final SoundHandle handle;
   final int bus;
+
+  /// The part of its volume that it has.
+  double gain;
 
   /// Where the song began, and until where the one before it was heard.
   double from, into;
@@ -156,6 +163,7 @@ class Mixer {
   bool _changing = false;
 
   /// The next song is being opened. Jumps are still possible.
+  bool get preparing => _preparing;
   bool _preparing = false;
 
   /// A new song is being opened from the start.
@@ -233,6 +241,9 @@ class Mixer {
     return ++_run;
   }
 
+  /// The player takes 3 dB off a centred sound.
+  static const _full = sqrt2;
+
   Voice _start(
     Cue cue,
     Track track,
@@ -246,8 +257,7 @@ class Mixer {
     // The stretcher begins with 60 ms at normal speed.
     final stretched = (speed - 1).abs() > 1e-4;
     final head = stretched ? 0.06 * (1 - speed) : 0.0;
-    // The player takes 3 dB off a centred sound.
-    const volume = sqrt2;
+    final volume = _full * cue.gain;
     final h = paused
         ? _soloud.play(track.source, busId: _bus[bus].bus.busId, volume: volume)
         : _soloud.playScheduled(
@@ -410,6 +420,10 @@ class Mixer {
       return onEnd?.call();
     }
     if (_preparing) return;
+    if (v.gain != v.cue.gain) {
+      v.gain = v.cue.gain;
+      _soloud.fadeVolume(v.handle, _full * v.gain, const Duration(seconds: 6));
+    }
     final s = next();
     if (s == null || s == _skip) return;
     // The end is only a guess until all of it is here.

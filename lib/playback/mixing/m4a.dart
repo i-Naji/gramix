@@ -347,15 +347,32 @@ class M4aStream implements ByteSource, Frames {
   /// Two frames more are in front, since a frame needs the one before it.
   @override
   Future<Start> from(double second, [Stop? stop]) async {
-    final at = ((second + delay) * rate / frame).floor().clamp(
-      0,
-      _at.length - 1,
-    );
-    final first = max(0, at - 2);
+    final first = max(0, _frame(second) - 2);
     return (
       bytes: Rest(this, _starts[first]),
       begins: first * frame / rate - delay,
       unsure: null,
+    );
+  }
+
+  int _frame(double second) =>
+      ((second + delay) * rate / frame).floor().clamp(0, _at.length - 1);
+
+  @override
+  Future<Piece?> head(double seconds) => _piece(0, _frame(seconds) + 2);
+
+  @override
+  Future<Piece?> tail(double seconds) =>
+      _piece(_frame(this.seconds - seconds) - 2, _at.length);
+
+  Future<Piece?> _piece(int first, int end) async {
+    final a = max(0, first), b = min(end, _at.length);
+    final last = _at[b - 1] + _starts[b] - _starts[b - 1] - 7;
+    if (await _file.here(_at[a]) < last - _at[a]) return null;
+    return (
+      bytes: await read(_starts[a], _starts[b] - _starts[a]),
+      begins: a * frame / rate - delay,
+      mp3: false,
     );
   }
 

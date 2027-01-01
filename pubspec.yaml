@@ -47,6 +47,7 @@ flutter:
   assets:
     - assets/surf.mp3
     - assets/rain.m4a
+    - assets/beats/
   fonts:
     - family: Vazirmatn Arabic
       fonts:

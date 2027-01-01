@@ -1130,8 +1130,10 @@ class SessionController extends Notifier<SessionState> {
     _deleteLibrary(folder);
     final songs = Directory('$folder/songs');
     if (songs.existsSync()) await songs.delete(recursive: true);
-    final covers = Directory('${(await _folders).cache}/covers');
-    if (covers.existsSync()) await covers.delete(recursive: true);
+    for (final name in ['covers', 'mixes']) {
+      final old = Directory('${(await _folders).cache}/$name');
+      if (old.existsSync()) await old.delete(recursive: true);
+    }
     if (ref.mounted) {
       final settings = ref.read(settingsProvider.notifier);
       await settings.forget('order ');

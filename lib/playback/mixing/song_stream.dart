@@ -17,12 +17,7 @@ class SongStream {
 
   /// Null if the song can only be played as a whole file.
   static Future<SongStream?> open(ByteSource file, Stop stop) async {
-    final frames = await _retry<Frames?>((stop) async {
-      final head = await file.read(0, min(12, file.length), stop);
-      return M4aStream.isM4a(head)
-          ? await M4aStream.open(file, stop)
-          : await Mp3Frames.open(file, stop);
-    }, stop);
+    final frames = await _retry((stop) => framesOf(file, stop), stop);
     return frames == null ? null : SongStream._(frames);
   }
 
@@ -84,6 +79,14 @@ class SongStream {
       await p.close();
     }
   }
+}
+
+/// Null for other kinds of files.
+Future<Frames?> framesOf(ByteSource file, Stop stop) async {
+  final head = await file.read(0, min(12, file.length), stop);
+  return M4aStream.isM4a(head)
+      ? await M4aStream.open(file, stop)
+      : await Mp3Frames.open(file, stop);
 }
 
 /// Asks again if a read fails, until it is stopped: the network may come back.

@@ -6,8 +6,11 @@ import 'package:audio_session/audio_session.dart';
 import 'package:gramix/data/telegram/song.dart';
 import 'package:gramix/playback/mix.dart';
 import 'package:gramix/playback/mixing/bytes.dart';
+import 'package:gramix/playback/mixing/analysis.dart';
 import 'package:gramix/playback/mixing/change.dart';
+import 'package:gramix/playback/mixing/ear.dart';
 import 'package:gramix/playback/mixing/mixer.dart';
+import 'package:gramix/playback/mixing/planner.dart';
 import 'package:gramix/playback/mixing/rules.dart';
 import 'package:gramix/playback/mixing/track.dart';
 import 'package:gramix/playback/range_server.dart';
@@ -32,12 +35,17 @@ class MixSource extends ProgressiveAudioSource {
         ? StreamTrack.open(_Arriving(this), from, stop)
         : FileTrack.open(path!),
   );
+
+  late final ByteSource _quiet = _Arriving(this, quiet: true);
 }
 
 /// The bytes of a song for the mixer, which wants whole parts.
 class _Arriving implements ByteSource {
-  _Arriving(this._source);
+  _Arriving(this._source, {this.quiet = false});
   final MixSource _source;
+
+  /// Nobody waits for this reader, so its errors don't matter.
+  final bool quiet;
 
   @override
   int get length => _source.bytes.length;
@@ -63,7 +71,7 @@ class _Arriving implements ByteSource {
       }
     } catch (error) {
       if (stop?.on ?? false) throw const Stopped();
-      if (error is! FormatException) _source.onError?.call(error);
+      if (error is! FormatException && !quiet) _source.onError?.call(error);
       rethrow;
     }
     return out.takeBytes();
@@ -73,7 +81,7 @@ class _Arriving implements ByteSource {
 /// Plays like [AudioPlayer], but the songs go over into each other. It can
 /// only do what the queue needs, with [MixSource]s and at normal speed.
 class MixPlayer implements AudioPlayer {
-  MixPlayer({Future<AudioSession> Function()? session, this.fade = 6})
+  MixPlayer({Future<AudioSession> Function()? session, this.ear, this.fade = 6})
     : _session = session ?? (() => AudioSession.instance) {
     _mixer = Mixer(
       next: () =>
@@ -89,11 +97,21 @@ class MixPlayer implements AudioPlayer {
           _emit(on ? ProcessingState.buffering : ProcessingState.ready),
     );
     unawaited(_follow());
+    if (ear != null) {
+      _listening = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _listen().ignore(),
+      );
+    }
   }
 
   final Future<AudioSession> Function() _session;
 
-  /// How many seconds two songs sound together.
+  /// Listens to the songs, so that their beats can be mixed. Without it all of
+  /// them only fade.
+  final Ear? ear;
+
+  /// How many seconds two songs sound together that only fade.
   final double fade;
   late final Mixer _mixer;
   Mixer get mixer => _mixer;
@@ -118,9 +136,66 @@ class MixPlayer implements AudioPlayer {
   Change _plan(Voice now, Cue next) {
     final seconds = now.track.seconds;
     final a = _sources[_index].song, b = _sources[_index + 1].song;
-    return goTogether(a, b)
-        ? Change.fade(seconds, length: min(fade, seconds / 4))
-        : Change.join(seconds);
+    if (!goTogether(a, b)) return Change.join(seconds);
+    return _heard(a, b, seconds) ??
+        Change.fade(seconds, length: min(fade, seconds / 4));
+  }
+
+  /// The last plan, and what it was made from.
+  Change? _best;
+  (String, String, int, double)? _from;
+
+  /// The plan for two songs that were listened to.
+  Change? _heard(Song a, Song b, double seconds) {
+    final ear = this.ear;
+    if (ear == null) return null;
+    final from = (a.key, b.key, ear.version, seconds);
+    // It stays as it is once the next song was opened for it.
+    final same = _from?.$1 == a.key && _from?.$2 == b.key;
+    if (from == _from || same && _mixer.preparing) return _best;
+    _from = from;
+    _best = null;
+    final x = ear[a.key], y = ear[b.key];
+    if (x?.end case final end?) {
+      if (y?.start case final start?) {
+        final c = planOf(
+          (side: end, loudness: x!.loudness!),
+          (side: start, loudness: y!.loudness!),
+        );
+        // Most of a song should be heard.
+        if (c.from > seconds / 2 && c.end < seconds + 2) _best = c;
+      }
+    }
+    return _best;
+  }
+
+  Timer? _listening;
+
+  /// Listens to the songs that are mixed next, as soon as they are here.
+  Future<void> _listen() async {
+    final ear = this.ear, i = _index;
+    if (ear == null || i >= _sources.length || !_playing) return;
+    final now = _sources[i];
+    final next = i + 1 < _sources.length ? _sources[i + 1] : null;
+    var news = false;
+    for (final (source, first) in [
+      (now, true),
+      (now, false),
+      if (next != null) (next, true),
+    ]) {
+      final bytes = source._quiet;
+      // Not before the start is here, as nothing should be asked for.
+      if (source.path == null &&
+          await bytes.here(0) < min(1 << 16, bytes.length)) {
+        continue;
+      }
+      if (await ear.hear(source.song.key, bytes, first: first)) news = true;
+      if (_gone) return;
+      if (ear[source.song.key]?.loudness case final loudness?) {
+        source.cue.gain = gainOf(loudness);
+      }
+    }
+    if (news) _emit();
   }
 
   /// How the current song is mixed with the ones around it.
@@ -366,6 +441,7 @@ class MixPlayer implements AudioPlayer {
     _gone = true;
     _playing = false;
     _tick?.cancel();
+    _listening?.cancel();
     for (final s in _subscriptions) {
       await s.cancel();
     }

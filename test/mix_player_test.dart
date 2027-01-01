@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -11,6 +12,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gramix/data/telegram/song.dart';
+import 'package:gramix/playback/mixing/analysis.dart';
+import 'package:gramix/playback/mixing/change.dart';
+import 'package:gramix/playback/mixing/ear.dart';
 import 'package:gramix/playback/mixing/mix_player.dart';
 import 'package:gramix/playback/playback.dart';
 import 'package:gramix/playback/remote_bytes.dart';
@@ -74,12 +78,13 @@ void main() {
   double length() => mixer.duration!.inMilliseconds / 1000;
   Duration sec(double s) => Duration(milliseconds: (s * 1000).round());
 
+  Ear? ear;
   void play(String name, Future<void> Function() body) => test(name, () async {
     if (!sound) return markTestSkipped('no sound device');
     usual = ControlledPlayer()..duration = const Duration(seconds: 60);
     audio = Playback(
       createPlayer: () => usual,
-      createMixer: () => mixer = MixPlayer(fade: 3)..setVolume(0),
+      createMixer: () => mixer = MixPlayer(fade: 3, ear: ear)..setVolume(0),
     )..mixes = true;
     try {
       await body();
@@ -107,6 +112,72 @@ void main() {
     expect(mixer.mixer.notes, isEmpty);
     // Our count of the place is the one of the player.
     await wait(400);
+    final before = at();
+    await wait(1000);
+    expect(at() - before, closeTo(1, .15));
+  });
+
+  play('songs that were listened to are mixed on the beat', () async {
+    await audio.playAll([song(1, 'surf.mp3'), song(2, 'rain.m4a')]);
+    await until(() => !audio.loading.value && audio.mix.value != null);
+    final all = length();
+    // As if both had 120 beats a minute.
+    Side side(int from, double edge, int seconds, double level) => Side(
+      from: from,
+      edge: edge,
+      heard: List.filled(seconds, level),
+      low: List.filled(seconds, level - 6),
+      mid: List.filled(seconds, level - 6),
+      key: (note: 0, major: true, fit: .9, lead: .1),
+      grid: Grid(
+        period: .5,
+        zero: from + .25,
+        off: 2,
+        on: 1,
+        bars: 1,
+        four: true,
+      ),
+    );
+    final folder = Directory.systemTemp.createTempSync('mixes');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final songs = [for (final e in audio.playQueue.value.entries) e.item.song];
+    final start = side(0, 0, 50, -16);
+    final end = side(all.ceil() - 60, all - .4, 60, -10);
+    for (final s in songs) {
+      File(
+        '${folder.path}/${Uri.encodeComponent(s.key)}.json',
+      ).writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'start': start.toJson(),
+          'end': end.toJson(),
+        }),
+      );
+    }
+    await audio.stop();
+    await mixer.dispose();
+    ear = Ear(folder: () async => folder);
+    addTearDown(() => ear = null);
+    audio = Playback(
+      createPlayer: () => usual,
+      createMixer: () => mixer = MixPlayer(fade: 3, ear: ear)..setVolume(0),
+    )..mixes = true;
+    await audio.playAll([song(1, 'surf.mp3'), song(2, 'rain.m4a')]);
+    await until(() => mixer.mixer.change?.kind == ChangeKind.blend);
+    final c = mixer.mixer.change!;
+    expect(((c.end - end.from - .25) / 2) % 1, closeTo(0, 1e-6));
+    expect(((c.start - .25) / 2) % 1, closeTo(0, 1e-6));
+    expect(mixer.mixer.on!.cue.gain, lessThan(1));
+    await audio.seek(sec(c.from - 4));
+    await until(() => mixer.mixer.changing);
+    expect(mixer.mixer.change!.kind, ChangeKind.blend);
+    await until(
+      () => audio.playQueue.value.current!.item.song.title == '2',
+      25,
+    );
+    expect(at(), closeTo(c.into, .3));
+    expect(mixer.mixer.notes, isEmpty);
+    await wait(3500);
     final before = at();
     await wait(1000);
     expect(at() - before, closeTo(1, .15));

@@ -49,6 +49,10 @@ typedef Start = ({
   int? unsure,
 });
 
+/// Whole frames of a song, and the second that the first sound in them
+/// belongs to.
+typedef Piece = ({Uint8List bytes, double begins, bool mp3});
+
 /// The frames of a song.
 abstract interface class Frames {
   /// The length of the song, as far as it is known.
@@ -61,4 +65,9 @@ abstract interface class Frames {
 
   /// Learns from what has arrived since.
   Future<void> grow();
+
+  /// The first or the last [seconds] of the song, with a little more. Null
+  /// until all of that is here.
+  Future<Piece?> head(double seconds);
+  Future<Piece?> tail(double seconds);
 }

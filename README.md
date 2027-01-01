@@ -46,4 +46,6 @@ Gramix is an unofficial app. Telegram didn't make it. It uses
 [TDLib](https://github.com/tdlib/td) to talk to Telegram.
 
 The code is under the [GPL-3.0](LICENSE), and the Vazirmatn font is under the
-[SIL Open Font License](assets/fonts/OFL.txt).
+[SIL Open Font License](assets/fonts/OFL.txt). Songs are mixed with the help of
+[Beat This!](https://github.com/CPJKU/beat_this), under the
+[MIT license](assets/beats/beats.txt).

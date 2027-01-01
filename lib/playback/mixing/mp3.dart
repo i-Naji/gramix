@@ -162,19 +162,53 @@ class Mp3Frames implements Frames {
     return heard == null ? null : _time(heard);
   }
 
+  /// Where to start to hear [frame] right. It needs the one before it, and
+  /// that one its own data.
+  int _before(int frame) {
+    var first = max(0, frame - 2);
+    while (first > 0 && (_heard(first) ?? frame) > frame - 1) {
+      first--;
+    }
+    return first;
+  }
+
+  int _frame(double second) => (second * _kind.rate + _skip) ~/ _kind.samples;
+
+  @override
+  Future<Piece?> head(double seconds) async {
+    await grow();
+    final end = _frame(seconds) + 2;
+    if (_at.length <= end && !_done) return null;
+    return _piece(0, end);
+  }
+
+  @override
+  Future<Piece?> tail(double seconds) async {
+    await grow();
+    if (!_done || _at.isEmpty) return null;
+    final from = _frame(this.seconds - seconds).clamp(0, _at.length - 1);
+    return _piece(_before(from), _at.length);
+  }
+
+  Future<Piece?> _piece(int first, int end) async {
+    final heard = _heard(first);
+    if (heard == null) return null;
+    final to = end < _at.length ? _at[end] : _next;
+    return (
+      bytes: await _file.read(_at[first], to - _at[first]),
+      begins: _time(heard),
+      mp3: true,
+    );
+  }
+
   @override
   Future<Start> from(double second, [Stop? stop]) async {
     await grow();
-    final want = (second * _kind.rate + _skip) ~/ _kind.samples;
+    final want = _frame(second);
     if (want < 3)
       return (bytes: Rest(_file, _sound), begins: 0.0, unsure: null);
     if (want < _at.length || _done) {
-      final frame = min(want, _at.length - 1);
-      // A frame needs the one before it, and that one its own data.
-      var first = max(0, frame - 2);
-      while (first > 0 && (_heard(first) ?? frame) > frame - 1) {
-        first--;
-      }
+      final first = _before(min(want, _at.length - 1));
       if (first == 0)
         return (bytes: Rest(_file, _sound), begins: 0.0, unsure: null);
       return (
