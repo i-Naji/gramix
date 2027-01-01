@@ -125,7 +125,11 @@ class TelegramBytes implements RemoteBytes {
   @override
   Future<void> prefetch({int bytes = 1024 * 1024}) async {
     _listen();
-    if (_window == null) await _ask(0, min(bytes, length));
+    final want = min(bytes, length), at = _window;
+    if (at == null) return _ask(0, want);
+    // Without a limit it is read already, which loads all of it. What is
+    // before a later window is here.
+    if (_limit > 0 && at + _limit < want) await _ask(at, want - at);
   }
 
   @override

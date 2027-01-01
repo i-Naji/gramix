@@ -295,7 +295,14 @@ void main() {
       await settle();
       expect(player.log, ['remove 1-2', 'add X']);
       expect(player.names, ['A', 'X']);
-      expect(shelf.last('B').closed, isTrue);
+      // It is opened again, as the one after that.
+      expect(
+        [
+          for (final b in shelf.opened)
+            if (b.name == 'B') b.closed,
+        ],
+        [true, false],
+      );
     });
 
     test('adding a second song leaves the lined up one alone', () async {
@@ -1147,49 +1154,129 @@ void main() {
     });
   });
 
-  test('prefetch waits until the current song is loaded', () async {
-    shelf.onDisk = false;
-    await start('AB');
-    final a = shelf.last('A'), b = shelf.last('B');
-    expect((a.priority, b.priority), (32, 16));
-    a.loaded.value = 0.6;
-    expect(b.prefetches, 0);
-    expect(audio.loaded.value, 0.6);
-    a.loaded.value = 1;
-    a.loaded.value = 0.9;
-    a.loaded.value = 1;
-    expect(b.prefetches, 1);
-  });
+  group('the next songs', () {
+    bool opened(String name) => shelf.opened.any((b) => b.name == name);
 
-  test('songs that are only passed by are not loaded', () async {
-    shelf.onDisk = false;
-    await start('ABCDE');
-    await audio.skipToNext();
-    await settle();
-    // The first skip is for real, the ones right after it are on the way.
-    for (var i = 0; i < 3; i++) {
-      unawaited(audio.skipToNext());
+    setUp(() => shelf.onDisk = false);
+
+    test('load once the current one is far enough ahead', () async {
+      await start('ABCD');
+      final a = shelf.last('A'), b = shelf.last('B');
+      expect((a.priority, b.priority), (32, 16));
+      a.loaded.value = 0.1;
+      expect(b.prefetches, 0);
+      a.loaded.value = 0.2;
+      expect(audio.loaded.value, 0.2);
+      expect((b.prefetches, b.asked), (1, b.length));
+      // The third one waits for both.
+      b.loaded.value = 1;
       await settle();
-    }
-    expect(title(), 'E');
-    expect(player.count('set'), 1);
-    await until(() => !audio.loading.value);
-    expect((title(), player.count('set')), ('E', 2));
-    for (final name in ['C', 'D']) {
-      final all = shelf.opened.where((b) => b.name == name);
-      expect(all.map((b) => (b.closed, b.prefetches)).toSet(), {(true, 0)});
-    }
-  });
+      expect(opened('C'), isFalse);
+      a.loaded.value = 0.9;
+      a.loaded.value = 1;
+      await settle();
+      final c = shelf.last('C');
+      expect((c.priority, c.prefetches, b.prefetches), (8, 1, 1));
+      expect(opened('D'), isFalse);
+    });
 
-  test('songs on the phone play at once after quick skips', () async {
-    shelf.onDisk = true;
-    await start('ABCD');
-    await audio.skipToNext();
-    await settle();
-    await audio.skipToNext();
-    await settle();
-    expect((title(), audio.loading.value), ('C', false));
-    expect(player.log, contains('seek 0 2'));
+    test('of another list are not mistaken for these', () async {
+      await start('ABC');
+      shelf.last('A').loaded.value = 1;
+      shelf.last('B').loaded.value = 1;
+      await settle();
+      final c = shelf.last('C');
+      expect(c.closed, isFalse);
+      await start('XYZ', at: 2);
+      expect((title(), opened('Z'), c.closed), ('Z', true, true));
+    });
+
+    test('that open too late are closed', () async {
+      final late = Completer<FakeBytes>(), c = shelf.song('C');
+      await audio.playAll([
+        ...shelf.songs('AB'),
+        (song: c.song, open: () => late.future, cover: null),
+      ]);
+      await settle();
+      shelf.last('A').loaded.value = 1;
+      shelf.last('B').loaded.value = 1;
+      await settle();
+      await start('XYZ');
+      shelf.last('X').loaded.value = 1;
+      shelf.last('Y').loaded.value = 1;
+      await settle();
+      final old = FakeBytes('C', onDisk: false);
+      late.complete(old);
+      await settle();
+      expect((old.closed, shelf.last('Z').closed), (true, false));
+    });
+
+    test('are gone on with when their turn comes', () async {
+      await start('ABCD');
+      shelf.last('A').loaded.value = 1;
+      shelf.last('B').loaded.value = 1;
+      await settle();
+      final c = shelf.last('C');
+      await audio.skipToNext();
+      await settle();
+      expect(title(), 'B');
+      expect(shelf.opened.where((x) => x.name == 'C'), [c]);
+      expect((c.closed, c.priority, c.asked), (false, 16, c.length));
+    });
+
+    test('are let go when others come', () async {
+      await start('ABCD');
+      shelf.last('A').loaded.value = 1;
+      shelf.last('B').loaded.value = 1;
+      await settle();
+      final c = shelf.last('C');
+      await audio.removeEntry(id('C'));
+      await settle();
+      expect(c.closed, isTrue);
+      final d = shelf.last('D');
+      expect(d.closed, isFalse);
+      await audio.stop();
+      expect(d.closed, isTrue);
+    });
+
+    test('are not loaded when they are only passed by', () async {
+      await start('ABCDE');
+      await audio.skipToNext();
+      await settle();
+      // The first skip is for real, the ones right after it are on the way.
+      for (var i = 0; i < 3; i++) {
+        unawaited(audio.skipToNext());
+        await settle();
+      }
+      expect(title(), 'E');
+      expect(player.count('set'), 1);
+      await until(() => !audio.loading.value);
+      expect((title(), player.count('set')), ('E', 2));
+      for (final name in ['C', 'D']) {
+        final all = shelf.opened.where((b) => b.name == name);
+        expect(all.map((b) => (b.closed, b.prefetches)).toSet(), {(true, 0)});
+      }
+    });
+
+    test('that are on the phone play at once after quick skips', () async {
+      shelf.onDisk = true;
+      await start('ABCD');
+      await audio.skipToNext();
+      await settle();
+      await audio.skipToNext();
+      await settle();
+      expect((title(), audio.loading.value), ('C', false));
+      expect(player.log, contains('seek 0 2'));
+    });
+
+    test('are not opened again when a short queue repeats', () async {
+      await start('AB');
+      await audio.customAction('repeat');
+      shelf.last('A').loaded.value = 1;
+      shelf.last('B').loaded.value = 1;
+      await settle();
+      expect(shelf.opened.where((x) => x.name == 'A').length, 1);
+    });
   });
 
   group('lock screen', () {

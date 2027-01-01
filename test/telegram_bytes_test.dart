@@ -197,6 +197,16 @@ void main() {
     expect(td.limit, 3 * mib);
   });
 
+  test('the start of a song can grow after a part of it hung', () async {
+    await start(4 * mib, lostMs: 100);
+    td.stuck.add(3);
+    await bytes.prefetch();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    await bytes.prefetch(bytes: bytes.length);
+    final last = td.sent('downloadFile').last;
+    expect((last['offset'], last['limit']), (3 * 16384, 4 * mib - 3 * 16384));
+  });
+
   test('a slow download is left alone', () async {
     await start(mib, lostMs: 100);
     td
@@ -316,6 +326,18 @@ void main() {
     expect(await all(0, 2 * mib), td.data.sublist(0, 2 * mib));
     final last = td.sent('downloadFile').last;
     expect((last['priority'], last['limit']), (32, 0));
+  });
+
+  test('prefetch can ask for more, but not take a reader back', () async {
+    await start(4 * mib);
+    await bytes.prefetch();
+    await bytes.prefetch();
+    await bytes.prefetch(bytes: 8 * mib);
+    expect(td.sent('downloadFile').map((r) => r['limit']), [mib, 4 * mib]);
+    await bytes.read(0, 1000, () => true);
+    final asked = td.sent('downloadFile').length;
+    await bytes.prefetch(bytes: 8 * mib);
+    expect(td.sent('downloadFile').length, asked);
   });
 
   test('raising the priority of a running download asks again', () async {

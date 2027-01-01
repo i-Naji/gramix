@@ -19,5 +19,6 @@ abstract interface class RemoteBytes implements SongBytes {
   /// The file on disk, if all of it is there.
   Future<String?> completePath();
 
+  /// Loads the start, before anyone reads it. Can be asked again for more.
   Future<void> prefetch({int bytes});
 }

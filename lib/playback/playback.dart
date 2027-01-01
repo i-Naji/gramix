@@ -502,6 +502,8 @@ class Playback extends BaseAudioHandler {
     if (items.isEmpty) return;
     _failures = 0;
     _starts++;
+    // The numbers of the songs begin again in a new queue.
+    _dropAhead();
     _follows(source, items.last.song, list);
     _given.addAll([for (final item in items) item.song.key]);
     await _open(
@@ -616,6 +618,7 @@ class Playback extends BaseAudioHandler {
   /// Lets go of the current song's bytes, but stays on it.
   Future<void> park() async {
     if (mediaItem.value == null) return;
+    _dropAhead();
     final halt = _resumeAt == null || _loading.value ? _halt(_position) : null;
     final epoch = _epoch;
     await halt;
@@ -909,6 +912,7 @@ class Playback extends BaseAudioHandler {
     _follow(null);
     _follows(null, null);
     _queue.value = PlayQueue<Playable>.empty().withRepeat(_queue.value.repeat);
+    _dropAhead();
     _loading.value = _cancelled.value = false;
     _error.value = null;
     mix.value = null;
@@ -996,6 +1000,7 @@ class Playback extends BaseAudioHandler {
     _refused = null;
     _opening = null;
     _queue.value = queue;
+    _tidyAhead();
     _loading.value = true;
     _cancelled.value = false;
     if (!keepError) _error.value = null;
@@ -1103,7 +1108,7 @@ class Playback extends BaseAudioHandler {
     void Function()? onRequest,
   }) async {
     final song = entry.item.song;
-    final bytes = opened ?? await entry.item.open();
+    final bytes = opened ?? _takeAhead(entry.id) ?? await entry.item.open();
     if (bytes is RemoteBytes) {
       bytes.priority = priority;
       String? path;
@@ -1179,7 +1184,9 @@ class Playback extends BaseAudioHandler {
       return _canMix(next.item.song) == _mixing ? next : null;
     }
 
-    if (stale() || _next?.id == wanted()?.id) return;
+    _tidyAhead();
+    if (stale()) return;
+    if (_next?.id == wanted()?.id) return _prefetch();
     if (_next != null) {
       await _inOrder(() async {
         if (stale() || _next == null || _next!.id == wanted()?.id) return;
@@ -1455,22 +1462,93 @@ class Playback extends BaseAudioHandler {
     changed();
   }
 
-  /// Loads the start of the next song once the current one is complete.
+  /// Whether the current song has enough for others to be loaded beside it.
+  bool get _ample {
+    if (_loaded.value >= 1) return true;
+    if (_resumeAt != null) return false;
+    if (_mixing) {
+      // What has arrived can also be a large cover.
+      return player.bufferedPosition - position >= const Duration(seconds: 30);
+    }
+    final all = mediaItem.value?.duration ?? Duration.zero;
+    return all * _loaded.value - position >= const Duration(seconds: 30);
+  }
+
+  /// Loads the next song, and then the start of the one after it.
   void _prefetch() {
     final next = _next;
-    if (_loaded.value < 1 || next == null || next.prefetched) return;
-    next.prefetched = true;
-    final remote = next.remote,
-        seconds = _queue.value.upNext?.item.song.duration;
-    if (remote == null) return;
-    var bytes = 1 << 20;
-    if (_mixing && (seconds ?? 0) > 0) {
-      // The mixer listens to the first minute before the song begins.
-      bytes = max(bytes, remote.length * 60 ~/ seconds! + (1 << 19));
+    if (next == null || !_ample) return;
+    final remote = next.remote;
+    if (!next.prefetched) {
+      next.prefetched = true;
+      if (remote != null) {
+        remote.loaded.addListener(_prefetch);
+        _fetch(remote, remote.length);
+      }
     }
-    unawaited(
-      remote.prefetch(bytes: bytes).then((_) {}, onError: (Object _) {}),
-    );
+    if (_loaded.value < 1 || (remote?.loaded.value ?? 1) < 1) return;
+    unawaited(_lookAhead());
+  }
+
+  static void _fetch(RemoteBytes remote, int bytes) => unawaited(
+    remote.prefetch(bytes: bytes).then((_) {}, onError: (Object _) {}),
+  );
+
+  /// The song after the next one, and its bytes once it is open.
+  int? _aheadId;
+  SongBytes? _ahead;
+
+  /// Grows with every change of it, so a late answer can be closed.
+  int _aheadTurn = 0;
+
+  QueueEntry<Playable>? get _afterNext => _queue.value.advance()?.upNext;
+
+  Future<void> _lookAhead() async {
+    final want = _afterNext;
+    if (want == null || want.id == _aheadId) return;
+    _dropAhead();
+    if (_parts.any((p) => p.id == want.id)) return;
+    _aheadId = want.id;
+    final turn = _aheadTurn;
+    final SongBytes bytes;
+    try {
+      bytes = await want.item.open();
+    } catch (_) {
+      // It is tried again when it is the next one.
+      return;
+    }
+    if (turn != _aheadTurn) return bytes.cancel();
+    _ahead = bytes;
+    if (bytes is! RemoteBytes) return;
+    bytes.priority = 8;
+    // About a minute, which is also what the mixer listens to.
+    final seconds = max(60, want.item.song.duration);
+    _fetch(bytes, max(1 << 20, bytes.length * 60 ~/ seconds + (1 << 19)));
+  }
+
+  /// Gives the bytes of a song that was opened ahead, to go on with them.
+  SongBytes? _takeAhead(int id) {
+    if (_aheadId != id) return null;
+    final bytes = _ahead;
+    _aheadTurn++;
+    _aheadId = _ahead = null;
+    return bytes;
+  }
+
+  void _dropAhead() {
+    final old = _ahead;
+    _aheadTurn++;
+    _aheadId = _ahead = null;
+    if (old != null) unawaited(old.cancel());
+  }
+
+  /// Stops loading a song that no longer comes soon.
+  void _tidyAhead() {
+    final id = _aheadId, queue = _queue.value;
+    if (id == null) return;
+    if (![queue.current?.id, queue.upNext?.id, _afterNext?.id].contains(id)) {
+      _dropAhead();
+    }
   }
 
   // Lock screen

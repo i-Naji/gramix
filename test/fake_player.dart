@@ -192,7 +192,7 @@ class FakeBytes implements RemoteBytes {
   final String name;
   final bool onDisk;
   Object? failure;
-  int prefetches = 0;
+  int prefetches = 0, asked = 0;
   bool closed = false;
   @override
   int priority = 32;
@@ -211,7 +211,11 @@ class FakeBytes implements RemoteBytes {
   @override
   Future<int> here(int start) async => length - start;
   @override
-  Future<void> prefetch({int bytes = 1024 * 1024}) async => prefetches++;
+  Future<void> prefetch({int bytes = 1024 * 1024}) async {
+    prefetches++;
+    asked = bytes;
+  }
+
   @override
   Future<Uint8List> read(
     int start,
