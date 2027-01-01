@@ -63,7 +63,15 @@ class Upkeep {
   }
 
   bool _looking = false;
+
+  /// The networks when it last connected.
   Set<String>? _last;
+
+  /// When it connected again for another network. An address that comes and
+  /// goes must not break off every download.
+  final _moves = <DateTime>[];
+  static const _mostMoves = 5;
+  static const _calm = Duration(minutes: 10);
 
   /// Since when it is not connected. A stopwatch would stand still while the
   /// phone sleeps.
@@ -85,19 +93,25 @@ class Upkeep {
         note?.call('the receiver runs again');
       }
       if (!routed) return;
-      final now = await _networks().timeout(_limit);
+      Set<String>? now;
+      try {
+        now = await _networks().timeout(_limit);
+      } catch (_) {
+        // Then only the time tells that it is stuck.
+      }
       if (!routed) return;
-      final last = _last;
-      _last = now;
-      if (now.isEmpty || !_trying.contains(connection())) {
+      final offline = now != null && now.isEmpty;
+      if (offline || !_trying.contains(connection())) {
         _since = null;
         _tries = 0;
       } else {
         _since ??= DateTime.now();
       }
-      if (now.isEmpty) return;
-      final moved =
-          last != null && (last.length != now.length || !last.containsAll(now));
+      if (offline) {
+        _last = now;
+        return;
+      }
+      final moved = _moved(now);
       // Longer each time, as a slow proxy must be able to finish.
       final wait = patience * (1 << _tries);
       final since = _since;
@@ -105,6 +119,8 @@ class Upkeep {
         note?.call(
           moved ? 'another network, connects again' : 'stuck, connects again',
         );
+        if (now != null) _last = now;
+        if (moved) _moves.add(DateTime.now());
         if (since != null) _since = DateTime.now();
         if (!moved && _tries < 3) _tries++;
         await redial().timeout(_limit);
@@ -114,6 +130,17 @@ class Upkeep {
     } finally {
       _looking = false;
     }
+  }
+
+  bool _moved(Set<String>? now) {
+    if (now == null) return false;
+    final last = _last ??= now;
+    if (last.length == now.length && last.containsAll(now)) return false;
+    // Nothing is left of the old connection.
+    if (last.intersection(now).isEmpty) return true;
+    final old = DateTime.now().subtract(_calm);
+    _moves.removeWhere((time) => time.isBefore(old));
+    return _moves.length < _mostMoves;
   }
 
   /// The networks the phone is in. The second half of an IPv6 address changes

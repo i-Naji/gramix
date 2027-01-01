@@ -8,7 +8,7 @@ void main() {
   late bool receiving;
   late int resumed, dialled;
   late String connection;
-  late Set<String> networks;
+  late Set<String>? networks;
   late Receiver receiver;
   Completer<void>? resuming;
 
@@ -16,7 +16,7 @@ void main() {
     receiver: receiver,
     connection: () => connection,
     redial: () async => dialled++,
-    networks: () async => networks,
+    networks: () async => networks ?? (throw Exception('not allowed')),
     patience: patience,
   );
 
@@ -93,7 +93,7 @@ void main() {
     await keep.look();
     expect(dialled, 1);
     // A VPN came up.
-    networks = {...networks, 'tun0 172.19.0.1'};
+    networks = {...?networks, 'tun0 172.19.0.1'};
     await keep.look();
     expect(dialled, 2);
     networks = {};
@@ -102,6 +102,42 @@ void main() {
     networks = {'wlan0 10.0.0.2'};
     await keep.look();
     expect(dialled, 3);
+  });
+
+  test(
+    'an address that comes and goes does not connect all the time',
+    () async {
+      final keep = upkeep()..routed = true;
+      await keep.look();
+      for (var i = 0; i < 40; i++) {
+        networks = {'wlan0 10.0.0.2', if (i.isEven) 'awdl0 169.254.0.7'};
+        await keep.look();
+      }
+      expect(dialled, 5);
+      // But leaving that network always does.
+      networks = {'rmnet0 10.1.0.2'};
+      await keep.look();
+      expect(dialled, 6);
+      networks = {};
+      await keep.look();
+      networks = {'rmnet0 10.1.0.2'};
+      await keep.look();
+      expect(dialled, 7);
+    },
+  );
+
+  test('starts over also when the networks are not told', () async {
+    final keep = upkeep(patience: const Duration(milliseconds: 30))
+      ..routed = true;
+    networks = null;
+    await keep.look();
+    await keep.look();
+    connection = 'connectionStateConnecting';
+    await keep.look();
+    expect(dialled, 0);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await keep.look();
+    expect(dialled, 1);
   });
 
   test(
